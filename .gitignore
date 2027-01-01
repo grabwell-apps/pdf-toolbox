@@ -1,0 +1,10 @@
+.build/
+build/
+.swiftpm/
+.DS_Store
+.env
+.env.*
+
+# Built locally by scripts/build-tesseract.sh (static Tesseract + Leptonica + jbig2enc)
+Vendor/CTesseract.xcframework/
+Vendor/tessdata-test/

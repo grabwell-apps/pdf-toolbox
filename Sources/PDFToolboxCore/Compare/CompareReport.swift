@@ -55,6 +55,37 @@ public enum CompareReport {
     /// unchanged (T-A13.18).
     public static func annotated(old: PDFFile, new: PDFFile, result r: DocumentCompare.Result, colours: Colours = Colours(),
                                  author: String, producer: String, subject: String = "", pageNotes: Bool = true) throws -> (old: Data, new: Data) {
+        let oa = annotations(result: r, newSide: false, file: old, colours: colours, author: author, subject: subject, pageNotes: pageNotes)
+        let na = annotations(result: r, newSide: true, file: new, colours: colours, author: author, subject: subject, pageNotes: pageNotes)
+        let od = oa.isEmpty ? Data(old.bytes) : try AnnotationWriter.apply(.init(upserts: oa), to: old, producer: producer)
+        let nd = na.isEmpty ? Data(new.bytes) : try AnnotationWriter.apply(.init(upserts: na), to: new, producer: producer)
+        return (od, nd)
+    }
+
+    /// The consolidated report (T-A13.44, combined): the new version with every change marked (each mark says what
+    /// was there before) and a note on the first page with the summary.
+    public static func consolidated(old: PDFFile, new: PDFFile, result r: DocumentCompare.Result, oldName: String, newName: String,
+                                    colours: Colours = Colours(), author: String, producer: String, subject: String = "") throws -> Data {
+        var marks = annotations(result: r, newSide: true, file: new, colours: colours, author: author, subject: subject, pageNotes: false)
+        marks.append(summaryNote(summaryLines(r, oldName: oldName, newName: newName), file: new, author: author, subject: subject, colours: colours))
+        return try AnnotationWriter.apply(.init(upserts: marks), to: new, producer: producer)
+    }
+
+    /// A note at the top left of the first page holding the summary lines.
+    public static func summaryNote(_ lines: [String], file: PDFFile, author: String, subject: String, colours: Colours) -> Annotation {
+        let c = file.pageCount > 0 ? file.cropBox(0) : [0, 0, 612, 792]
+        var a = Annotation(kind: .note, page: 0, rect: CGRect(x: c[0] + 8, y: c[3] - 30, width: 22, height: 22))
+        a.contents = L("Comparison summary") + "\n" + lines.joined(separator: "\n")
+        a.author = author; a.subject = subject.isEmpty ? L("Comparison") : subject
+        a.color = AnnotColor(hex: colours.other) ?? .blue
+        a.created = Date(); a.modified = a.created
+        a.id = markPrefix + UUID().uuidString
+        return a
+    }
+
+    /// The marks for one side: each change as a highlight, strikeout or box, and one note per changed page.
+    public static func annotations(result r: DocumentCompare.Result, newSide: Bool, file: PDFFile, colours: Colours = Colours(),
+                                   author: String, subject: String = "", pageNotes: Bool = true) -> [Annotation] {
         func marks(_ newSide: Bool) -> [Annotation] {
             var out: [Annotation] = []
             for c in r.changes {
@@ -111,10 +142,7 @@ public enum CompareReport {
                 return a
             }
         }
-        let oa = marks(false) + notes(false, file: old), na = marks(true) + notes(true, file: new)
-        let od = oa.isEmpty ? Data(old.bytes) : try AnnotationWriter.apply(.init(upserts: oa), to: old, producer: producer)
-        let nd = na.isEmpty ? Data(new.bytes) : try AnnotationWriter.apply(.init(upserts: na), to: new, producer: producer)
-        return (od, nd)
+        return marks(newSide) + notes(newSide, file: file)
     }
 
     /// One document: a summary page, then each pair of pages side by side with the changes coloured; pages only in

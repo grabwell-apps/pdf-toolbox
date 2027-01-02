@@ -584,6 +584,10 @@ final class DocumentWindowController: NSWindowController, NSToolbarDelegate, NSS
             return comments.all.contains { $0.subject == AIAssistantModel.keyPointSubject }
         case #selector(showTranslate(_:)): return AITranslateModel.available
         case #selector(toggleContentEditing(_:)): item.state = content.active ? .on : .off
+        case #selector(toggleEditTextInPlace(_:)): item.state = AppModel.shared.settings.settings.contentText.inPlace ? .on : .off
+        case #selector(toggleEditLines(_:)): item.state = AppModel.shared.settings.settings.contentText.lines ? .on : .off
+        case #selector(editSelectedTextInDialog(_:)), #selector(copyTextStyle(_:)), #selector(applyTextStyle(_:)), #selector(applyDefaultTextStyle(_:)):
+            return content.active && content.selectedObjects.contains { $0.kind == .text } && (item.action != #selector(applyTextStyle(_:)) || content.copiedStyle != nil)
         case #selector(toggleMatchCase(_:)): item.state = matchCase ? .on : .off
         case #selector(toggleWholeWords(_:)): item.state = wholeWords ? .on : .off
         case #selector(toggleIgnoreAccents(_:)): item.state = ignoreAccents ? .on : .off

@@ -9,7 +9,7 @@ public enum CommentTool: String, CaseIterable, Codable, Sendable {
     case pen, sketch, eraser
     case stamp, attachment, sound
     case distance, perimeter, area, volume, count, angle, radius, diameter
-    case redactText, redactArea
+    case redactText, redactArea, whiteout
 
     public var title: String {
         switch self {
@@ -53,6 +53,7 @@ public enum CommentTool: String, CaseIterable, Codable, Sendable {
         case .diameter: return "Diameter"
         case .redactText: return "Mark Text for Redaction"
         case .redactArea: return "Mark Area for Redaction"
+        case .whiteout: return "Whiteout"
         }
     }
 
@@ -99,6 +100,7 @@ public enum CommentTool: String, CaseIterable, Codable, Sendable {
         case .diameter: return "circle.and.line.horizontal"
         case .redactText: return "text.redaction"
         case .redactArea: return "rectangle.dashed.badge.record"
+        case .whiteout: return "eraser.line.dashed"
         }
     }
 
@@ -110,7 +112,7 @@ public enum CommentTool: String, CaseIterable, Codable, Sendable {
         ("Drawing", [.pen, .sketch, .eraser]),
         ("Stamps and Files", [.stamp, .attachment, .sound]),
         ("Measure", [.distance, .perimeter, .area, .volume, .count, .angle, .radius, .diameter]),
-        ("Redact", [.redactText, .redactArea]),
+        ("Redact", [.redactText, .redactArea, .whiteout]),
     ]
 
     /// Tools that work on selected text rather than by drawing.
@@ -206,7 +208,7 @@ public struct ToolStyle: Codable, Equatable, Sendable {
         case .count: return ToolStyle(color: .red, interior: .red, width: 1)
         case .angle: return ToolStyle(color: .red, width: 1)
         case .radius, .diameter: return ToolStyle(color: .red, width: 1)
-        case .redactText, .redactArea: return ToolStyle(color: .red, interior: .black, width: 1)
+        case .redactText, .redactArea, .whiteout: return ToolStyle(color: .red, interior: .black, width: 1)
         }
     }
 }

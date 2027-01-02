@@ -110,7 +110,7 @@ final class InspectorModel: ObservableObject {
         case .stamp: return [.stamp]
         case .attachment: return [.fileAttachment]
         case .sound: return [.sound]
-        case .redactText, .redactArea: return [.redact]
+        case .redactText, .redactArea, .whiteout: return [.redact]
         }
     }
 

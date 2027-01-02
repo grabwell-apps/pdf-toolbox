@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import PDFKit
 
 /// Redaction marks as Redact annotations (T-A7.1, T-A7.40): until applied, a mark is a comment of type Redact that
 /// other PDF apps also read. Its outline (/C) is how the mark looks before applying; /IC, /OverlayText, /Repeat, /Q
@@ -28,6 +29,7 @@ public extension Annotation {
             look.overlayText = raw["OverlayText"]?.textValue ?? ""
             look.repeatText = raw["Repeat"]?.boolValue ?? false
             look.alignment = RedactionLook.Alignment(rawValue: raw.int("Q") ?? 0) ?? .left
+            look.effect = raw.name(RedactionLook.effectKey).flatMap(RedactionLook.Effect.init(rawValue:))
             if let da = raw["DA"]?.textValue {
                 let parts = da.split(separator: " ")
                 for (k, p) in parts.enumerated() {
@@ -44,6 +46,7 @@ public extension Annotation {
             raw["OverlayText"] = newValue.overlayText.isEmpty ? nil : .text(newValue.overlayText)
             raw["Repeat"] = newValue.repeatText ? .bool(true) : nil
             raw["Q"] = .int(newValue.alignment.rawValue)
+            raw[RedactionLook.effectKey] = newValue.effect.map { .name($0.rawValue) }
             let c = AnnotColor(hex: newValue.textColour) ?? .white
             let n = { (v: Double) in PDFSerializer.number(v) }
             raw["DA"] = .text("/Helv \(n(newValue.fontSize ?? 0)) Tf \(n(c.r)) \(n(c.g)) \(n(c.b)) rg")
@@ -98,5 +101,39 @@ public extension RedactionMarks {
     /// click (T-A7.37).
     static func imageBounds(_ f: PDFFile, page i: Int) -> [CGRect] {
         PageImages.placements(f, page: i).map(\.rect).sorted { $0.width * $0.height < $1.width * $1.height }
+    }
+}
+
+public extension RedactionMarks {
+    /// The background colour around an area (T-A7.61, whiteout): the commonest colour of a thin ring just outside
+    /// it on the page as drawn (without comments), as RRGGBB. White when the page can't be drawn.
+    static func backgroundColour(_ doc: PDFDocument, page i: Int, box: [Double], areas: [CGRect]) -> String {
+        guard let img = PagePicture.render(doc, page: i, box: box, dpi: 72, colour: .colour, annotations: false),
+              let data = img.dataProvider?.data as Data?, img.bitsPerPixel == 32 else { return "FFFFFF" }
+        let s = Double(img.width) / max(1, box[2] - box[0])
+        var buckets: [Int: Int] = [:], exact: [Int: Int] = [:]
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let p = raw.bindMemory(to: UInt8.self)
+            func sample(_ x: Int, _ y: Int) {
+                guard x >= 0, y >= 0, x < img.width, y < img.height else { return }
+                let o = y * img.bytesPerRow + x * 4
+                let r = Int(p[o]), g = Int(p[o + 1]), b = Int(p[o + 2])
+                buckets[(r >> 4) << 8 | (g >> 4) << 4 | (b >> 4), default: 0] += 1
+                exact[r << 16 | g << 8 | b, default: 0] += 1
+            }
+            for a in areas {
+                // Pixel rows run from the top.
+                let x0 = Int(((a.minX - box[0]) * s).rounded(.down)) - 3, x1 = Int(((a.maxX - box[0]) * s).rounded(.up)) + 3
+                let y0 = Int(((box[3] - a.maxY) * s).rounded(.down)) - 3, y1 = Int(((box[3] - a.minY) * s).rounded(.up)) + 3
+                for x in x0...max(x0, x1) { for d in 0..<2 { sample(x, y0 + d); sample(x, y1 - d) } }
+                for y in y0...max(y0, y1) { for d in 0..<2 { sample(x0 + d, y); sample(x1 - d, y) } }
+            }
+        }
+        // The commonest band of colours wins; within it the commonest exact colour (an average would let the
+        // soft edges of nearby text tint a white page grey).
+        guard let band = buckets.max(by: { $0.value < $1.value })?.key,
+              let c = exact.filter({ ($0.key >> 20) << 8 | (($0.key >> 12) & 0xF) << 4 | (($0.key >> 4) & 0xF) == band })
+                .max(by: { $0.value < $1.value })?.key else { return "FFFFFF" }
+        return String(format: "%02X%02X%02X", c >> 16, (c >> 8) & 0xFF, c & 0xFF)
     }
 }

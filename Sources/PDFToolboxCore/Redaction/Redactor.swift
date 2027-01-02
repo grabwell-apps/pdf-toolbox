@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
 import CoreText
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import ImageIO
 import PDFKit
 
@@ -15,7 +17,38 @@ public struct RedactionLook: Codable, Equatable, Sendable {
     public var fontSize: Double?
     public var alignment: Alignment = .center
     public var repeatText = false
+    /// A picture of what was there, made unreadable, instead of the fill (T-A7.14). The content itself is removed
+    /// either way; only this picture, made from it, is drawn over the area.
+    public enum Effect: String, Codable, CaseIterable, Sendable { case blur, extraBlur, pixelate, extraPixelate }
+    public var effect: Effect?
     public init() {}
+
+    enum CodingKeys: String, CodingKey { case fill, overlayText, textColour, fontSize, alignment, repeatText, effect }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fill = try c.decodeIfPresent(String.self, forKey: .fill)
+        overlayText = (try? c.decodeIfPresent(String.self, forKey: .overlayText)) ?? ""
+        textColour = (try? c.decodeIfPresent(String.self, forKey: .textColour)) ?? "FFFFFF"
+        fontSize = try? c.decodeIfPresent(Double.self, forKey: .fontSize)
+        alignment = (try? c.decodeIfPresent(Alignment.self, forKey: .alignment)) ?? .center
+        repeatText = (try? c.decodeIfPresent(Bool.self, forKey: .repeatText)) ?? false
+        effect = try? c.decodeIfPresent(Effect.self, forKey: .effect)
+    }
+
+    /// The effect's strength in points: the blur radius, or the side of one pixelated block. Strong on purpose, so
+    /// that the picture left behind gives no clue to what it was made from.
+    /// Our own key in a Redact annotation for the effect; other apps don't know it and use the fill colour.
+    public static let effectKey = "GPDFEffect"
+
+    /// It grows with the area's height (a line of large text needs more than a line of small text).
+    public static func strength(_ e: Effect, height h: Double) -> Double {
+        switch e {
+        case .blur: return max(6, h * 0.4)
+        case .extraBlur: return max(10, h * 0.7)
+        case .pixelate: return max(8, h * 0.45)
+        case .extraPixelate: return max(16, h * 0.9)
+        }
+    }
 }
 
 /// One area to redact, in the page's own coordinates (unrotated, origin at the bottom left of the media box).
@@ -145,7 +178,25 @@ public enum Redactor {
                 report.annotations += (f.array(f.pages[i].dict["Annots"]) ?? []).count
                 continue
             }
-            overlay = Self.overlay(ms, fontName: "GRdF")
+            // Blur and pixelate: pictures made from the page as it was, with the other marks already filled in.
+            var effectNames: [Int: String] = [:]
+            if ms.contains(where: { $0.look.effect != nil }) {
+                if drawable == nil { drawable = try? PagePicture.drawable(f, producer: producer) }
+                let box = f.cropBox(i)
+                if let doc = drawable, let img = PagePicture.render(doc, page: i, box: box, dpi: 100, colour: .colour, annotations: false),
+                   let base = Self.paint(img, marks: ms.filter { $0.look.effect == nil }, box: box) {
+                    var xo = extra["XObject"]?.dictValue ?? PDFDict()
+                    for (k, m) in ms.enumerated() {
+                        guard let e = m.look.effect, let pic = Self.effectPicture(base, box: box, area: m.bounds, effect: e),
+                              let x = PagePicture.xobject(pic, colour: .colour, compression: .jpeg, quality: 0.85) else { continue }
+                        let name = "GRdFx\(k)"
+                        xo[name] = .ref(c.add(x))
+                        effectNames[k] = name
+                    }
+                    if !effectNames.isEmpty { extra["XObject"] = .dict(xo) }
+                }
+            }
+            overlay = Self.overlay(ms, fontName: "GRdF", images: effectNames)
             var reason = forced[i]
             var w: PageRewrite?
             if reason == nil {
@@ -177,7 +228,8 @@ public enum Redactor {
                     PagePicture.replace(c, f, page: i, image: x)
                     extra = c.pages[i].extraResources ?? PDFDict()
                     var out = c.pages[i].replacementContent ?? Data()
-                    out.append(Data("\n".utf8)); out.append(overlay)
+                    // The effects are painted into the page picture already.
+                    out.append(Data("\n".utf8)); out.append(Self.overlay(ms, fontName: "GRdF", painted: true))
                     c.pages[i].replacementContent = out
                 } else {
                     // Can't even draw the page: nothing of it is kept.
@@ -259,7 +311,9 @@ public enum Redactor {
     }
 
     /// The boxes and overlay text drawn over the redacted areas, tagged so the check after applying skips them.
-    static func overlay(_ marks: [RedactionMark], fontName: String) -> Data {
+    /// `images` are effect pictures (by mark index) drawn instead of the fill; with `painted` the effects are in the
+    /// page picture underneath, so those marks get no fill.
+    static func overlay(_ marks: [RedactionMark], fontName: String, images: [Int: String] = [:], painted: Bool = false) -> Data {
         guard !marks.isEmpty else { return Data() }
         var s = "/GPDFRedaction BMC\nq\n"
         func n(_ v: Double) -> String { String(format: "%.3f", v) }
@@ -268,9 +322,15 @@ public enum Redactor {
             let a = NSAttributedString(string: text, attributes: [kCTFontAttributeName as NSAttributedString.Key: helvetica])
             return Double(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(a), nil, nil, nil)) / 1000
         }
-        for m in marks {
+        for (k, m) in marks.enumerated() {
             let q = m.quad
-            if let fill = m.look.fill {
+            if let name = images[k] {
+                let b = m.bounds
+                s += "q \(n(q[0].x)) \(n(q[0].y)) m\n"
+                for p in q.dropFirst() { s += "\(n(p.x)) \(n(p.y)) l\n" }
+                s += "h W n \(n(b.width)) 0 0 \(n(b.height)) \(n(b.minX)) \(n(b.minY)) cm /\(name) Do Q\n"
+            } else if painted && m.look.effect != nil {
+            } else if let fill = m.look.fill {
                 let (r, g, b) = rgb(fill)
                 s += "\(n(r)) \(n(g)) \(n(b)) rg\n\(n(q[0].x)) \(n(q[0].y)) m\n"
                 for p in q.dropFirst() { s += "\(n(p.x)) \(n(p.y)) l\n" }
@@ -317,7 +377,7 @@ public enum Redactor {
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         let sx = Double(w) / (box[2] - box[0]), sy = Double(h) / (box[3] - box[1])
-        for m in marks {
+        for m in marks where m.look.effect == nil {
             let (r, g, b) = rgb(m.look.fill ?? "FFFFFF")
             ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
             let pts = m.quad.map { CGPoint(x: ($0.x - box[0]) * sx, y: ($0.y - box[1]) * sy) }
@@ -326,7 +386,49 @@ public enum Redactor {
             ctx.setStrokeColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1)); ctx.setLineWidth(2)
             ctx.drawPath(using: .fillStroke)
         }
+        // Effects last, made from the picture with the solid marks filled in.
+        let effects = marks.filter { $0.look.effect != nil }
+        if !effects.isEmpty, let base = ctx.makeImage() {
+            for m in effects {
+                let pts = m.quad.map { CGPoint(x: ($0.x - box[0]) * sx, y: ($0.y - box[1]) * sy) }
+                let b = m.bounds
+                let r = CGRect(x: (b.minX - box[0]) * sx, y: (b.minY - box[1]) * sy, width: b.width * sx, height: b.height * sy)
+                ctx.saveGState()
+                ctx.beginPath(); ctx.addLines(between: pts); ctx.closePath()
+                ctx.setLineWidth(2); ctx.replacePathWithStrokedPath()
+                ctx.addLines(between: pts); ctx.closePath()
+                ctx.clip()
+                if let pic = effectPicture(base, box: box, area: b.insetBy(dx: -2 / sx, dy: -2 / sy), effect: m.look.effect!) {
+                    ctx.draw(pic, in: r.insetBy(dx: -2, dy: -2))
+                } else {
+                    ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(r.insetBy(dx: -2, dy: -2))
+                }
+                ctx.restoreGState()
+            }
+        }
         return ctx.makeImage()
+    }
+
+    /// The area of a page picture (the crop box drawn at some resolution) blurred or pixelated (T-A7.14).
+    static func effectPicture(_ page: CGImage, box: [Double], area: CGRect, effect: RedactionLook.Effect) -> CGImage? {
+        let s = Double(page.width) / max(1, box[2] - box[0])
+        let px = CGRect(x: (area.minX - box[0]) * s, y: (area.minY - box[1]) * s, width: area.width * s, height: area.height * s).integral
+        guard px.width >= 1, px.height >= 1 else { return nil }
+        let amount = RedactionLook.strength(effect, height: min(area.width, area.height)) * s
+        var ci = CIImage(cgImage: page).clampedToExtent()
+        switch effect {
+        case .blur, .extraBlur:
+            ci = ci.applyingGaussianBlur(sigma: amount)
+        case .pixelate, .extraPixelate:
+            // Softened first, so each block is an average of a wide neighbourhood, not of its own pixels only.
+            ci = ci.applyingGaussianBlur(sigma: amount / 3)
+            let f = CIFilter.pixellate()
+            f.inputImage = ci; f.scale = Float(amount); f.center = CGPoint(x: px.minX, y: px.minY)
+            guard let out = f.outputImage else { return nil }
+            ci = out
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        return CIContext(options: [.workingColorSpace: space]).createCGImage(ci, from: px, format: .RGBA8, colorSpace: space)
     }
 
     // MARK: marks from Redact annotations (T-A7.40)
@@ -344,6 +446,7 @@ public enum Redactor {
                 look.overlayText = f.resolve(d["OverlayText"]).textValue ?? ""
                 look.repeatText = d["Repeat"]?.boolValue ?? false
                 look.alignment = RedactionLook.Alignment(rawValue: d.int("Q") ?? 0) ?? .left
+                look.effect = d.name(RedactionLook.effectKey).flatMap(RedactionLook.Effect.init(rawValue:))
                 if let da = f.resolve(d["DA"]).textValue {
                     let parts = da.split(separator: " ")
                     for (k, p) in parts.enumerated() {

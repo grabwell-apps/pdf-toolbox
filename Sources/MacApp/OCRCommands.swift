@@ -136,6 +136,9 @@ final class OCRModel: ObservableObject {
     @Published var result: String?
     @Published var languageFilter = ""
     @Published var saveTextFile = AppModel.shared.settings.settings.ocr.saveTextFile
+    @Published var reviewAfter = AppModel.shared.settings.settings.ocr.reviewAfterOCR
+    /// Opens the review of doubtful words (the self-test records it instead).
+    var openReview: (() -> Void)?
     /// Optimize Scanned Pages (T-A3.45): the same pass, then the scan compression; text recognition optional.
     let optimizeScans: Bool
     @Published var scanSettings: ScanOptimizeSettings
@@ -178,6 +181,7 @@ final class OCRModel: ObservableObject {
             } else {
                 s.ocr.options = self.options
                 s.ocr.saveTextFile = self.saveTextFile
+                s.ocr.reviewAfterOCR = self.reviewAfter
             }
         }
     }
@@ -315,6 +319,13 @@ final class OCRModel: ObservableObject {
             result = parts.joined(separator: " ")
             AppModel.shared.lastOCRReport = report
             for (k, v) in report.lines { doc.ocrLines[k] = v }
+            // The review of doubtful words opens on its own when asked (T-A4.92).
+            if reviewAfter, !report.suspects.isEmpty {
+                close()
+                if let o = openReview { o() }
+                else if let wc = window?.windowController as? DocumentWindowController { DispatchQueue.main.async { wc.reviewRecognisedText(nil) } }
+                return
+            }
             if !report.failedPages.isEmpty {
                 let list = report.failedPages.map { String($0.page + 1) }.joined(separator: ", ")
                 result = (result ?? "") + " " + String(format: L("Not read: page %@ (the other pages are searchable)."), list)
@@ -515,6 +526,7 @@ struct OCRDialog: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             Toggle(L("Also save the text as a text file next to the document"), isOn: $model.saveTextFile)
+            Toggle(L("Review doubtful words afterwards"), isOn: $model.reviewAfter)
             if model.running { ProgressView(value: model.progress) }
             if let r = model.result { Text(r).font(.callout).fixedSize(horizontal: false, vertical: true) }
             HStack {

@@ -262,8 +262,10 @@ final class CompareModel: ObservableObject {
         settings = s
         var saved = s; saved.options.oldPages = nil; saved.options.newPages = nil
         AppModel.shared.settings.update { $0.compare = saved }
-        let job = Job(old: old.data!, new: new.data!, oldPassword: old.password, newPassword: new.password, settings: s,
-                      engine: s.scanText == .fileOnly ? nil : ocrEngine())
+        var job = CompareJob(old: old.data!, new: new.data!, oldPassword: old.password, newPassword: new.password, settings: s,
+                             engine: s.scanText == .fileOnly ? nil : ocrEngine())
+        job.ocrOptions = AppModel.shared.settings.settings.ocr.options
+        job.producer = AppInfo.producer
         cancelled = false; running = true; status = L("Comparing…")
         if AppModel.shared.isSelfTest { finish(job.run { false }); return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -281,51 +283,7 @@ final class CompareModel: ObservableObject {
         return AppModel.shared.ocrLanguages.engine(langs.isEmpty ? ["eng"] : langs, ppi: 300)?.0
     }
 
-    struct Job {
-        let old: Data, new: Data
-        let oldPassword: String?, newPassword: String?
-        let settings: CompareSettings
-        let engine: OCREngine?
-        enum Outcome { case done(Data, Data, DocumentCompare.Result, String?), stopped, failed(String) }
-
-        func run(stopped: () -> Bool) -> Outcome {
-            var a = old, b = new
-            var note: String?
-            // Text for pages without any (T-A13.27).
-            if let engine {
-                var o = AppModel.shared.settings.settings.ocr.options
-                o.mode = settings.scanText == .always ? .redoAll : .skipText
-                o.addTextLayer = true; o.straightenPages = false
-                for (i, pw) in [(0, oldPassword), (1, newPassword)] {
-                    if stopped() { return .stopped }
-                    let d = i == 0 ? a : b
-                    guard let f = try? PDFFile(data: d) else { continue }
-                    if f.needsPassword, let pw { f.authenticate(password: pw) }
-                    if settings.scanText == .automatic, OCRProcessor.pagesWithText(d, password: pw).count == f.pageCount { continue }
-                    if let made = try? OCRProcessor.makeSearchable(f, data: d, password: pw, options: o, engine: engine, producer: AppInfo.producer, progress: { _, _ in !stopped() }) {
-                        if i == 0 { a = made.data } else { b = made.data }
-                    } else { note = L("Text couldn’t be recognised on some pages.") }
-                }
-            } else if settings.scanText != .fileOnly { note = L("Text recognition isn’t available for the chosen languages.") }
-            if stopped() { return .stopped }
-            guard let da = PDFDocument(data: a), let db = PDFDocument(data: b) else { return .failed(L("A document couldn’t be opened.")) }
-            if da.isLocked, let pw = oldPassword { da.unlock(withPassword: pw) }
-            if db.isLocked, let pw = newPassword { db.unlock(withPassword: pw) }
-            let fa = try? PDFFile(data: a), fb = try? PDFFile(data: b)
-            if let fa, fa.needsPassword, let pw = oldPassword { fa.authenticate(password: pw) }
-            if let fb, fb.needsPassword, let pw = newPassword { fb.authenticate(password: pw) }
-            var r = DocumentCompare.compare(old: da, new: db, oldFile: fa, newFile: fb, options: settings.options)
-            if stopped() { return .stopped }
-            if settings.mode == .visual { r.changes.removeAll { ![.pageInserted, .pageDeleted].contains($0.kind) } }
-            if settings.mode != .text, let ga = PageRender.document(a, password: oldPassword), let gb = PageRender.document(b, password: newPassword) {
-                VisualCompare.add(VisualCompare.compare(old: ga, new: gb, pairs: r.pagePairs, settings: settings.visualInForce), to: &r)
-            }
-            if stopped() { return .stopped }
-            return .done(a, b, r, note)
-        }
-    }
-
-    private func finish(_ out: Job.Outcome) {
+    private func finish(_ out: CompareJob.Outcome) {
         running = false
         switch out {
         case .stopped:
@@ -467,25 +425,31 @@ final class CompareModel: ObservableObject {
         return url
     }
 
+    /// The new version with every change marked and a summary note on its first page (T-A13.44, combined report).
+    @discardableResult
+    func saveConsolidated() -> URL? {
+        guard let r = shownResult, let a = oldData, let b = newData, let fa = try? PDFFile(data: a), let fb = try? PDFFile(data: b) else { return nil }
+        if let p = oldPassword, fa.needsPassword { fa.authenticate(password: p) }
+        if let p = newPassword, fb.needsPassword { fb.authenticate(password: p) }
+        guard let url = gateway.saveLocation(suggestedName: String(format: L("%@ (consolidated)"), base(new)) + ".pdf", types: [.pdf]) else { return nil }
+        do {
+            let subject = settings.markupSubject.isEmpty ? "" : settings.markupSubject + " " + Self.dateText(Date())
+            let d = try CompareReport.consolidated(old: fa, new: fb, result: r, oldName: old.displayName, newName: new.displayName, colours: settings.colours,
+                                                   author: AppModel.shared.settings.settings.authorName.isEmpty ? NSFullUserName() : AppModel.shared.settings.settings.authorName,
+                                                   producer: AppInfo.producer, subject: subject)
+            try d.write(to: url)
+        } catch { self.error = error.localizedDescription; return nil }
+        gateway.afterSaving([url], open: true)
+        return url
+    }
+
     /// One page per page pair: old in red, new in blue, both in black (T-A13.10).
     @discardableResult
     func saveOverlay() -> URL? {
-        guard let a = oldData, let b = newData, let ga = PageRender.document(a, password: oldPassword), let gb = PageRender.document(b, password: newPassword),
-              !pairs.isEmpty else { return nil }
+        guard let a = oldData, let b = newData, !pairs.isEmpty else { return nil }
         guard let url = gateway.saveLocation(suggestedName: String(format: L("%@ (overlay)"), base(new)) + ".pdf", types: [.pdf]) else { return nil }
-        let data = NSMutableData()
-        guard let consumer = CGDataConsumer(data: data as CFMutableData), let ctx = CGContext(consumer: consumer, mediaBox: nil, nil) else { return nil }
-        for p in pairs {
-            guard let img = VisualCompare.overlay(old: ga, new: gb, oldPage: p.old, newPage: p.new, scale: 2),
-                  let page = gb.page(at: p.new + 1) else { continue }
-            var box = page.getBoxRect(.cropBox); box.origin = .zero
-            ctx.beginPage(mediaBox: &box)
-            ctx.interpolationQuality = .high
-            ctx.draw(img, in: box)
-            ctx.endPage()
-        }
-        ctx.closePDF()
-        do { try (data as Data).write(to: url) } catch { self.error = error.localizedDescription; return nil }
+        guard let data = CompareJob.overlay(old: a, new: b, oldPassword: oldPassword, newPassword: newPassword, pairs: pairs) else { return nil }
+        do { try data.write(to: url) } catch { self.error = error.localizedDescription; return nil }
         gateway.afterSaving([url], open: true)
         return url
     }
@@ -696,6 +660,7 @@ struct CompareResultsView: View {
             Menu(L("Save")) {
                 Button(L("Copies with Differences Marked…")) { model.saveAnnotated() }
                 Button(L("Side-by-Side Report…")) { model.saveReport() }
+                Button(L("Consolidated Report…")) { model.saveConsolidated() }
                 Button(L("Overlay of the Pages…")) { model.saveOverlay() }
             }.fixedSize()
         }

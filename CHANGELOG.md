@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.2.0 (2 Jan 2027)
+
+- Redaction looks: areas can be blurred or pixelated (normal or strong) instead of filled, and a new Whiteout tool
+  covers content with the colour of the paper around it. The content underneath is still removed for good.
+- Batch Compare (Tools › Compare): compare folders or lists of documents, matched by name (with patterns), list order,
+  page labels or the text in an area of the page; fix the pairs by hand; marked copies, a consolidated report,
+  side-by-side reports and overlays per pair; a summary as PDF (with links) or CSV; setups saved to a file; also
+  `--compare` on the command line.
+- OCR Workspace (Tools): for hard scans. Layout analysis into text, table, picture, barcode and ignore areas; draw
+  and edit areas; reading order by clicking; per-area direction, light-on-dark and languages; correct the text with a
+  word finder that magnifies its line; warnings per page; area templates and language groups, shared as a setup file;
+  projects; save a searchable PDF or text, or put the text back into the document. Make Searchable can start the
+  review of doubtful words on its own.
+- Print to this app: File › Print Assistant adds a "Send to" entry to every print dialog's PDF menu. Printed
+  documents wait in the assistant (rename, reorder, join, open, save) or are saved automatically with a name made
+  from fields, a choice for existing files (number, replace, add at the end or start), an automation run before
+  saving, a command after saving, and optional control codes in the printed text.
+- Editing page text right on the page, with spelling checked as you type; the text dialog adds outline, underline,
+  strikethrough, spacing, width, raise, indents, space after paragraphs, lists, justification, hyphenation and a
+  wrap width for new text; Copy Style, Apply Style and a default style for new text.
+- Shortcuts and Siri actions (15 actions, 4 Siri phrases). macOS runs them only for apps signed by a registered
+  developer, which this free app isn't yet: Help shows the Run Shell Script route with the command line.
+
+Fixed after a test on a real Mac:
+
+- Dialogs shown as sheets (Redaction Properties, Insert Blank Pages, Apply Redactions and others) no longer open
+  empty on macOS 27.
+- Links in a PDF to other PDF files open them (at the page they name).
+- Search no longer hangs after a change that rewrites the document, such as putting recognised text in it.
+- The File menu has one Open Recent menu instead of two.
+- A redaction mark drawn around one line no longer removes letters from the lines next to it; Whiteout is pure white
+  next to text.
+- Printing to the app works from every print dialog (it failed with "Error running print workflow"), records the
+  app it came from and keeps the document's name.
+- The on-page text box matches the page's letter size and line spacing at any zoom and hides the text under it.
+
 ## 0.1.0 (31 Dec 2026)
 
 The first public version.

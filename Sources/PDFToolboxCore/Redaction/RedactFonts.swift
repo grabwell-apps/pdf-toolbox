@@ -77,11 +77,15 @@ struct RedactFont {
         }
         if subtype != "Type3", let desc {
             let a = desc["Ascent"]?.numberValue ?? 0, dsc = desc["Descent"]?.numberValue ?? 0
-            if a > 100 { ascent = a / 1000 }
-            if dsc < -10 { descent = dsc / 1000 }
-            if let bb = f.array(desc["FontBBox"])?.compactMap({ f.resolve($0).numberValue }), bb.count == 4 {
-                // Use the taller of the two, so glyphs that reach above or below the nominal line are caught.
-                ascent = max(ascent, min(bb[3] / 1000, 1.5)); descent = min(descent, max(bb[1] / 1000, -0.6))
+            // The font's own line box decides what a mark takes. Its bounding box (the extent of its tallest glyph,
+            // often 1.6 em high) reaches into the lines above and below, so a mark drawn snugly around one line took
+            // letters from its neighbours too; it is used only when the font gives no sensible ascent or descent.
+            let hasAscent = a >= 500 && a <= 1500, hasDescent = dsc <= -10 && dsc >= -600
+            if hasAscent { ascent = a / 1000 }
+            if hasDescent { descent = dsc / 1000 }
+            if !hasAscent || !hasDescent, let bb = f.array(desc["FontBBox"])?.compactMap({ f.resolve($0).numberValue }), bb.count == 4 {
+                if !hasAscent { ascent = max(ascent, min(bb[3] / 1000, 1.5)) }
+                if !hasDescent { descent = min(descent, max(bb[1] / 1000, -0.6)) }
             }
         }
     }

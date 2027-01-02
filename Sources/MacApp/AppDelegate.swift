@@ -141,6 +141,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ n: Notification) {
         wireModels()
         AppDelegate.watchFolders.start()
+        // Shortcuts and Siri actions (M21).
+        ShortcutsJobs.connect()
+        // Printed documents sent from the print dialog's PDF menu (M19).
+        if !AppModel.shared.isSelfTest { PrintAssistantModel.shared.startWatching() }
         AppModel.shared.settings.onChange = { [weak self] _ in self?.settingsChanged() }
         applyAutosave()
         // Started to open files (Finder, `open`, drag to the Dock): those documents may still be loading here, so the

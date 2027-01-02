@@ -4,7 +4,11 @@ import PDFToolboxCore
 
 /// One open PDF. Viewing in M1; edits arrive with later milestones (then undo, autosave and versions switch on).
 final class PDFFileDocument: NSDocument {
-    private(set) var pdf: PDFDocument?
+    /// The document as shown. Each new copy (after any change) reports search results to the window again, or a
+    /// search after a change never finished.
+    private(set) var pdf: PDFDocument? {
+        didSet { if pdf !== oldValue, let wc = windowControllers.first as? PDFDocumentDelegate { pdf?.delegate = wc } }
+    }
     /// The file's bytes as read. Saving a document with no content edits writes these back unchanged: PDFKit's own
     /// writer drops the outline, signatures and incremental updates, and writes an unlocked file without its
     /// password, so it is used only once a later milestone has changed the content (then our own writer keeps them).
@@ -412,6 +416,8 @@ final class PDFFileDocument: NSDocument {
             throw Self.error(.damaged, name: displayName)
         }
         op.printInfo.dictionary().addEntries(from: printSettings)
+        // The job's name (print queues, Save as PDF, our own Print Assistant) is the document's, not "unnamed document".
+        op.jobTitle = displayName
         return op
     }
 

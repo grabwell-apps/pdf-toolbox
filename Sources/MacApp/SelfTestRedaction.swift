@@ -122,10 +122,46 @@ extension SelfTest {
         empty.examine(); empty.chosen = []
         check(!empty.run() && !empty.error.isEmpty, "nothing chosen: nothing removed, with a message")
 
+        // Round 2: whiteout (T-A7.61) and blurred areas (T-A7.14).
+        let wb = gw.log.count
+        wc.whiteoutTool(nil)
+        check(wc.comments.tool == .whiteout && !CommentController.tip(for: .whiteout).isEmpty, "the whiteout tool starts, with a tip")
+        wc.comments.setTool(nil)
+        if let r = wordRect("section", page: 1) {
+            gw.buttonAnswers = [0]
+            let before = marks()
+            wc.comments.whiteout(page: 1, rects: [r])
+            check(!text(1).contains("section") && text(1).contains("talks"), "whiteout removes the word at once and keeps its neighbours")
+            check(marks() == before && gw.log.dropFirst(wb).contains("alert Whiteout removes content for good"), "whiteout asks first and leaves no mark behind")
+            check(doc.undoManager?.undoActionName == L("Whiteout"), "the undo step is named Whiteout")
+            check(!gw.log.dropFirst(wb).contains("alert Redaction applied"), "whiteout shows no redaction report")
+        } else { check(false, "the sample has the word section") }
+        if let r = wordRect("hello", page: 1) {
+            gw.buttonAnswers = [1]
+            wc.comments.whiteout(page: 1, rects: [r])
+            check(text(1).contains("hello"), "cancelling the whiteout leaves the page alone")
+        }
+        gw.buttonAnswers = [0, 0]
+        b = gw.log.count
+        wc.comments.whiteout(page: 1, rects: [CGRect(x: 300, y: 100, width: 50, height: 50)])
+        check(gw.log.dropFirst(b).contains("alert Nothing was found under the whiteout"), "a whiteout over empty space says nothing was found")
+        if let r = wordRect("Helloworld", page: 1) {
+            var bl = RedactionLook(); bl.effect = .blur
+            AppModel.shared.settings.update { $0.redaction.look = bl }
+            wc.comments.markForRedaction(page: 1, rects: [r])
+            let mk = wc.comments.redactionMarks.first { $0.page == 1 && $0.redactionLook.effect == .blur }
+            check(mk != nil, "a new mark takes the blurred look")
+            gw.buttonAnswers = [0]
+            wc.applyMarks(mk.map { [$0] }, ask: false, sanitize: false)
+            check(!text(1).contains("Helloworld"), "a blurred mark still removes its text")
+            AppModel.shared.settings.update { $0.redaction.look = RedactionLook() }
+        } else { check(false, "the sample has the word Helloworld on page 2") }
+
         // Menu commands.
         let bar = MainMenu.build(target: AppDelegate())
         let redact = bar.items.first { $0.title == L("Tools") }?.submenu?.items.first { $0.title == L("Redact") }?.submenu
-        check(redact?.items.contains { $0.title == L("Apply Redactions…") } == true && redact?.items.contains { $0.title == L("Search and Redact…") } == true,
+        check(redact?.items.contains { $0.title == L("Apply Redactions…") } == true && redact?.items.contains { $0.title == L("Search and Redact…") } == true
+              && redact?.items.contains { $0.title == L("Whiteout") } == true,
               "Tools > Redact holds the redaction commands")
         doc.close()
     }

@@ -411,7 +411,11 @@ final class PageBoxesOverlay: NSView {
     weak var comments: CommentController?
     weak var forms: FormController?
     weak var content: ContentEditController?
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// Clicks go to the page, except on a view placed inside the overlay (the on-page text box).
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
     /// Page space → this view's space.
     var pageTransform: CGAffineTransform {
         guard let page else { return .identity }

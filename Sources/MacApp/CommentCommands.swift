@@ -252,6 +252,7 @@ extension CommentController {
         case .stamp: return L("click to stamp, or drag to choose the size.")
         case .redactText: return L("select text to mark it; the marks are applied with Apply Redactions.")
         case .redactArea: return L("drag over text, pictures or drawings, or click a picture or word; the marks are applied with Apply Redactions.")
+        case .whiteout: return L("drag over what should go, or click a picture or word: it is removed at once and the area takes the colour around it.")
         }
     }
 }

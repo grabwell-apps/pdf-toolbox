@@ -175,6 +175,59 @@ final class EditTests: XCTestCase {
         XCTAssertThrowsError(try edit(mixed, [.addText(CGRect(x: 10, y: 10, width: 0, height: 0), "\u{E000}\u{E001}", PageTextStyle())]))
     }
 
+    func testLettersAndParagraphOptions() throws {
+        // Letters: outline, spacing, scale, rise, underline (M20, T-A8.107).
+        var st = PageTextStyle(font: "Arial", size: 20)
+        st.paint = .fillAndStroke; st.strokeColour = "FF0000"; st.strokeWidth = 1
+        st.characterSpacing = 2; st.horizontalScale = 80; st.rise = 3; st.underline = true
+        let r = try edit(mixed, [.addText(CGRect(x: 60, y: 380, width: 0, height: 0), "Styled words", st)])
+        XCTAssertTrue(text(r.data).contains("Styled words"))
+        let content = String(decoding: try PDFFile(data: r.data).pageContent(0), as: UTF8.self)
+        for op in ["2 Tr", "2 Tc", "80 Tz", "3 Ts", "1 0 0 RG", " re"] { XCTAssertTrue(content.contains(op), "\(op) in \(content.suffix(400))") }
+        // Invisible text can be found but isn't painted.
+        var inv = PageTextStyle(font: "Arial", size: 14); inv.paint = .invisible
+        let r2 = try edit(mixed, [.addText(CGRect(x: 60, y: 380, width: 0, height: 0), "Hidden layer", inv)])
+        XCTAssertTrue(text(r2.data).contains("Hidden layer"))
+        XCTAssertTrue(String(decoding: try PDFFile(data: r2.data).pageContent(0), as: UTF8.self).contains("3 Tr"))
+    }
+
+    func testLayoutIndentsListsJustifyAndHyphens() {
+        let measure: (String) -> Double = { Double($0.count) * 6 }   // 6 pt a character
+        var st = PageTextStyle(font: "Arial", size: 10)
+        st.indentLeft = 12; st.indentFirst = 18; st.lineHeight = 1.5; st.spaceAfter = 4
+        var l = PageTextLayout.make("aaa bbb ccc ddd eee\nzz", in: CGRect(x: 100, y: 500, width: 100, height: 0), style: st, firstBaseline: 490, measure: measure)
+        XCTAssertEqual(l.lines[0].x, 130, "the first line starts after the left and first-line indents")
+        XCTAssertEqual(l.lines[1].x, 112, "later lines start at the left indent")
+        XCTAssertEqual(l.lines[1].y, 475, "lines are 1.5 × the size apart")
+        XCTAssertEqual(l.lines.last?.y ?? 0, 490 - 15 * Double(l.lines.count - 1) - 4, accuracy: 0.01, "space after a paragraph")
+        // Justified: every line but the last of a paragraph fills the width.
+        st = PageTextStyle(font: "Arial", size: 10); st.alignment = .justify
+        l = PageTextLayout.make("aaa bbb ccc ddd eee", in: CGRect(x: 0, y: 500, width: 100, height: 0), style: st, firstBaseline: 490, measure: measure)
+        XCTAssertGreaterThan(l.lines[0].justifyExtra, 0)
+        XCTAssertEqual(l.lines.last?.justifyExtra, 0)
+        // Lists: a marker in front, the text hangs after it.
+        st = PageTextStyle(font: "Arial", size: 10); st.list = .numbers
+        l = PageTextLayout.make("one\ntwo", in: CGRect(x: 0, y: 500, width: 200, height: 0), style: st, firstBaseline: 490, measure: measure)
+        XCTAssertEqual(l.lines.filter { $0.text == "1." || $0.text == "2." }.count, 2)
+        XCTAssertEqual(PageTextStyle(font: "A", size: 1).marker(0), "")
+        var m = PageTextStyle(); m.list = .roman; XCTAssertEqual(m.marker(3), "iv.")
+        m.list = .letters; XCTAssertEqual(m.marker(27), "ab)")
+        // Hyphenation breaks a long word that doesn't fit.
+        st = PageTextStyle(font: "Arial", size: 10); st.hyphenate = true
+        l = PageTextLayout.make("international cooperation", in: CGRect(x: 0, y: 500, width: 60, height: 0), style: st, firstBaseline: 490, measure: measure)
+        XCTAssertTrue(l.lines.contains { $0.text.hasSuffix("-") }, "\(l.lines.map(\.text))")
+        XCTAssertEqual(l.lines.map { $0.text.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "") }.joined(), "internationalcooperation", "\(l.lines.map(\.text))")
+    }
+
+    func testOldStylesStillRead() throws {
+        let s = try JSONDecoder().decode(PageTextStyle.self, from: Data(#"{"font":"Georgia","size":14,"colour":"112233","alignment":"center","lineHeight":1.3,"opacity":1}"#.utf8))
+        XCTAssertEqual(s.font, "Georgia"); XCTAssertEqual(s.alignment, .center); XCTAssertEqual(s.paint, .fill); XCTAssertEqual(s.horizontalScale, 100)
+        var a = PageTextStyle(font: "X", size: 30); a.alignment = .right; a.underline = true
+        let b = PageTextStyle(font: "Y", size: 9)
+        let c = a.lettersOnly(keeping: b)
+        XCTAssertEqual(c.font, "X"); XCTAssertTrue(c.underline); XCTAssertEqual(c.alignment, .left, "Apply Style takes the letters, not the paragraph")
+    }
+
     func png(alpha: Bool) -> Data {
         let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16, space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

@@ -51,7 +51,9 @@ Free and open source (MIT). macOS 14 Sonoma or later; the AI tools need macOS 26
 - **Reads scans**: make scanned pages searchable in about 100 languages, with clean-up, straightening, a review of
   doubtful words against the spelling dictionary, and the text saved beside the document if you like; copy the text of
   any spot in a scan; scan page after page from a scanner or your iPhone; turn phone photos of paper into clean,
-  square pages.
+  square pages. For hard scans, the OCR Workspace splits pages into text, table, picture and barcode areas you can
+  redraw, lets you click the reading order, set the language and direction per area, correct the text next to a
+  magnified picture of each line, and keep area templates and projects for the next batch.
 - **Makes files smaller**: presets from lossless to smallest, or aim for a size; black-and-white pictures in JBIG2 or
   CCITT, scans as black and white or as sharp text over a small background, fonts cut down to the characters used,
   and a breakdown of what takes the space.
@@ -67,21 +69,33 @@ Free and open source (MIT). macOS 14 Sonoma or later; the AI tools need macOS 26
   pictures, recolour them, or browse the file's inner structure.
 - **Redacts for good**: mark text, areas, pictures or whole pages, or search for words, lists, regular expressions,
   phone, card and identity numbers in six regions, or names of people and places; then apply, and what was under the
-  marks is removed from the file, not just covered, and each page is checked afterwards. Overlay text and FOIA or
+  marks is removed from the file, not just covered, and each page is checked afterwards. Areas can be filled,
+  blurred or pixelated, and the Whiteout tool removes content and fills the spot with the colour of the paper around
+  it. Overlay text and FOIA or
   Privacy Act codes, a \_Redacted copy, and Remove Hidden Information for metadata, attachments, scripts, hidden text
   and layers, cropped content and more.
 - **Compares two versions**: words added, removed and replaced, formatting, pictures, comments, whole pages and
   document details, or what the pages look like pixel by pixel; side by side, one at a time or laid over each other,
   scrolling together, with a list to filter and step through. Compare earlier saved or signed versions, Word files
-  or scans, and save marked-up copies, a side-by-side report or an overlay.
-- **Edits the page itself**: change, move, resize, rotate and delete text, pictures and shapes on the page; edit a
-  paragraph or one line, add text in any font on your Mac, add, replace and save pictures, align and distribute,
+  or scans, and save marked-up copies, a side-by-side report or an overlay. Batch Compare pairs whole folders or
+  lists of documents (by name, order, page labels or the text in one spot of the page), shows the pairs to fix by
+  hand, and writes marked copies, reports and a summary with links, also from Terminal.
+- **Edits the page itself**: change, move, resize, rotate and delete text, pictures and shapes on the page; type
+  straight into a paragraph or one line on the page with spelling checked as you go, add text in any font on your Mac,
+  with outline, underline, spacing, indents, lists, justification and saved text styles, add, replace and save pictures, align and distribute,
   duplicate to other pages, and find and replace words in the page text. Full editors for bookmarks (bulk renaming,
   sorting, generating from headings), links, named destinations, layers and attachments, plus portfolios.
 - **Works on many files at once**: Batch Actions runs a list of steps (compress, make searchable, rotate, delete
   pages, watermark, page numbers, clean, PDF/A, protect, split, export…) over files and folders, with your own file
   names, a choice when a name is taken, a clear report and logs. Save the steps as automations, share them, let a
   watch folder process every file that arrives, start from Finder's Services menu, or run them from Terminal.
+- **Catches anything you print**: File › Print Assistant adds “Send to Grabwell PDF Toolbox” to every app's print
+  dialog. Printed documents wait in the assistant to be renamed, reordered, joined and saved, or are saved on their
+  own with names made from the title, app and date, with an automation run before saving if you like.
+- **Shortcuts and Siri**: 15 actions (combine, split, rotate, extract, compress, make searchable, get or find text,
+  summarise and more) appear in the Shortcuts app. macOS only runs them for apps signed by a paid Apple developer
+  account, which this free app isn't yet; until then Shortcuts' Run Shell Script action with the app's command line
+  does the same jobs (Help shows how).
 - **AI that stays on your Mac**: ask questions about a PDF and get answers with page links, summaries, key dates
   and tasks, a quiz, explanations and rewrites of selected text, translation (into a new PDF if you like),
   highlighted key sentences, suggested bookmarks, redaction by description and splitting by meaning. Type “rotate

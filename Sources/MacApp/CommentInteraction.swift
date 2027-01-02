@@ -346,6 +346,9 @@ extension CommentController {
         case .redactArea, .redactText:
             if clicked { markClickForRedaction(page: page, at: start) } else { markForRedaction(page: page, rects: [r]) }
             return
+        case .whiteout:
+            if clicked { whiteoutClick(page: page, at: start) } else { whiteout(page: page, rects: [r]) }
+            return
         default: return
         }
         a.updateRect()

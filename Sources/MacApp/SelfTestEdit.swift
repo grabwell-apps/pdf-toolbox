@@ -75,6 +75,74 @@ extension SelfTest {
         check(TextEditDialog.lastTitle == L("Add Text") && text(3).contains("Added by the self-test"), "Add Text puts new text on the page")
         TextEditDialog.selfTestAnswer = nil
 
+        // M20: text changed right on the page, with spelling checked; Esc drops it.
+        if let o = object(3, containing: "Added by the self-test") {
+            let zoom = c.pdfView?.scaleFactor ?? 1
+            c.pdfView?.autoScales = false
+            c.pdfView?.scaleFactor = 1.5
+            let tv = c.startInlineEdit(page: 3, object: o, line: nil)
+            check(tv != nil && tv?.isContinuousSpellCheckingEnabled == true && tv?.superview != nil && c.inline != nil,
+                  "a double-click opens a text box on the page with spelling checked as you type")
+            if let tv, let host = tv.superview as? PageBoxesOverlay, let sup = host.superview {
+                let inside = host.convert(NSPoint(x: tv.frame.midX, y: tv.frame.midY), to: sup)
+                check(host.hitTest(inside) === tv, "in the page's overlay (shown pages only), the box takes clicks")
+            }
+            check(tv?.backgroundColor.alphaComponent == 1, "the box hides the page text under it")
+            if let tv, let pv = c.pdfView, let host = tv.superview, let page = pv.document?.page(at: 3) {
+                // The letters in the box are as big as on the page, whatever the zoom.
+                let onScreen = host.convert(NSRect(x: 0, y: 0, width: 0, height: tv.font?.pointSize ?? 0), to: nil).height
+                let wanted = pv.convert(NSRect(x: 0, y: 0, width: 0, height: CGFloat(o.fontSize)), from: page)
+                let wantedOnScreen = pv.convert(wanted, to: nil).height
+                check(abs(onScreen - wantedOnScreen) < 0.5, "the box's letters match the page's size (\(onScreen) vs \(wantedOnScreen))")
+            }
+            tv?.string = "Changed on the page\nwith a second line"
+            c.commitInline()
+            c.pdfView?.scaleFactor = zoom
+            check(text(3).contains("Changed on the page") && !text(3).contains("Added by") && tv?.superview == nil && doc.undoManager?.undoActionName == L("Edit Text"),
+                  "⌘Return or a click elsewhere writes the new text as one undo step")
+            check(c.selectedObjects.first?.text.contains("Changed on the page") == true, "the changed text stays selected")
+        } else { check(false, "the added text can be found again") }
+        if let o = object(3, containing: "Changed on the page") {
+            let tv = c.startInlineEdit(page: 3, object: o, line: nil)
+            tv?.string = "Thrown away"
+            c.cancelInline()
+            check(text(3).contains("Changed on the page") && !text(3).contains("Thrown away"), "Esc drops what was typed")
+            // Line mode (T-A8.105): a plain double-click takes one line; in dialog mode the dialog opens.
+            AppModel.shared.settings.update { $0.contentText.lines = true }
+            let first = o.runs[o.lines[0][0]].bounds
+            c.editTextOnDoubleClick(page: 3, object: o, at: CGPoint(x: first.midX, y: first.midY), option: false)
+            check(c.inline?.line == 0 && c.inline?.view.singleLine == true, "with “Double-Click Edits One Line”, the box holds one line")
+            c.cancelInline()
+            AppModel.shared.settings.update { $0.contentText.lines = false; $0.contentText.inPlace = false }
+            TextEditDialog.selfTestAnswer = { t, s in (t, s) }
+            TextEditDialog.lastTitle = ""
+            c.editTextOnDoubleClick(page: 3, object: o, at: CGPoint(x: first.midX, y: first.midY), option: false)
+            check(TextEditDialog.lastTitle == L("Edit Text") && c.inline == nil, "with “Edit Text on the Page” off, the dialog opens instead")
+            AppModel.shared.settings.update { $0.contentText.inPlace = true }
+        }
+        // Wrapped new text and the fuller look (T-A8.106–T-A8.108).
+        TextEditDialog.selfTestWidth = 120
+        TextEditDialog.selfTestAnswer = { _, s in
+            var st = s; st.size = 20; st.underline = true; st.alignment = .justify
+            return ("Several words that have to wrap inside a narrow box", st)
+        }
+        c.addTextAsk(page: 4, at: CGPoint(x: 60, y: 500))
+        let wrapped = object(4, containing: "Several")
+        check((wrapped?.lines.count ?? 0) >= 3 && (wrapped?.bounds.width ?? 999) <= 125, "new text with “Wraps at” keeps to its width")
+        TextEditDialog.selfTestWidth = 0
+        TextEditDialog.selfTestAnswer = nil
+        // Text styles (T-A8.109).
+        if let big = object(4, containing: "Several"), let other = object(3, containing: "Changed on the page") {
+            c.selection = (4, [big.id]); c.copyStyle()
+            check(c.copiedStyle.map { abs($0.size - 20) < 0.5 } == true, "Copy Style takes the selected text's look")
+            c.selection = (3, [other.id]); c.applyCopiedStyle()
+            check(object(3, containing: "Changed").map { abs($0.fontSize - 20) < 0.5 } == true, "Apply Copied Style gives other text the same letters")
+            c.makeDefaultStyle()
+            check(abs(AppModel.shared.settings.settings.contentText.defaultStyle.size - 20) < 0.5 && abs(c.textStyle.size - 20) < 0.5, "Make Default sets the look new text starts with")
+            c.clearDefaultStyle()
+            check(AppModel.shared.settings.settings.contentText.defaultStyle == PageTextStyle(), "Clear Default goes back to the standard look")
+        } else { check(false, "the wrapped text and the edited text are found") }
+
         // Pictures: added inside the page edges, replaced, saved.
         let png = samplePNG(width: 40, height: 20)
         c.addImage(page: 4, rect: CGRect(x: 580, y: 10, width: 100, height: 50), data: png)

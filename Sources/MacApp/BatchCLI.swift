@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 import PDFToolboxCore
 
 /// `--batch`, `--list-automations`, `--batch-help`: unattended work from Terminal or scripts (T-A14.14, T-A14.19).
@@ -75,6 +76,51 @@ enum BatchCLI {
             })
             print(r.text)
             return r.count(.done) == r.entries.count ? 0 : 1
+        }
+    }
+}
+
+/// `--compare`: batch compare from Terminal (T-A13.50). Progress goes to standard error, the summary to standard
+/// output.
+enum CompareCLI {
+    static func run(_ args: [String]) -> Int32 {
+        let err = FileHandle.standardError
+        func say(_ s: String) { err.write(Data((s + "\n").utf8)) }
+        let request: CompareCommandLine.Request
+        do { request = try CompareCommandLine.parse(Array(args.dropFirst())) } catch { say(String(describing: error)); return 2 }
+        switch request {
+        case .help:
+            print(CompareCommandLine.help); return 0
+        case .run(let setup, let variable):
+            let old = BatchCompare.files(setup.oldItems, subfolders: setup.includeSubfolders)
+            let new = BatchCompare.files(setup.newItems, subfolders: setup.includeSubfolders)
+            guard !old.isEmpty, !new.isEmpty else { say(L("There are no PDFs to compare.")); return 2 }
+            let pw = variable.flatMap { ProcessInfo.processInfo.environment[$0] }
+            var m = BatchCompare.match(old: old, new: new, setup: setup) { path in
+                guard let d = PDFDocument(url: URL(fileURLWithPath: path)) else { return nil }
+                if d.isLocked { guard let pw, d.unlock(withPassword: pw) else { return nil } }
+                return (0..<d.pageCount).map { i in d.page(at: i).flatMap { BatchCompare.pageKey($0, matching: setup.matching, region: setup.region) } }
+            }
+            if let fixed = setup.pairs { m.pairs = fixed }
+            for p in m.problems { say(p) }
+            guard !m.pairs.isEmpty else { say(L("No old and new versions could be paired.")); return 2 }
+            var ctx = BatchCompare.Context(producer: AppInfo.producer, author: NSFullUserName())
+            ctx.password = { _ in pw }
+            if setup.compare.scanText != .fileOnly {
+                let langs = AppModel.shared.settings.settings.ocr.options.languages
+                ctx.engine = AppModel.shared.ocrLanguages.engine(langs.isEmpty ? ["eng"] : langs, ppi: 300)?.0
+                ctx.ocrOptions = AppModel.shared.settings.settings.ocr.options
+            }
+            var shown = -1
+            let r = BatchCompare.run(m.pairs, matched: m, setup: setup, context: ctx) { done, total, name in
+                if done != shown { shown = done; say("[\(done + 1)/\(total)] \(name)") }
+                return true
+            }
+            for x in r.results {
+                print(x.pair.label + "\t" + (x.error.map { L("not compared: ") + $0 } ?? String(format: L("%d differences"), x.differences)))
+            }
+            for w in r.written { print(w) }
+            return r.failed == 0 ? 0 : 1
         }
     }
 }

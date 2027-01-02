@@ -22,6 +22,13 @@ public struct OCRSettings: Codable, Equatable, Sendable {
     public var offerOnScans = true
     /// Also save the recognised text as a text file next to the document.
     public var saveTextFile = false
+    /// Start the review of doubtful words when a run leaves some (T-A4.92).
+    public var reviewAfterOCR = false
+    /// Named sets of languages (T-A4.79) and area templates of the OCR workspace (T-A4.72).
+    public var languageGroups: [OCRLanguageGroup] = []
+    public var areaTemplates: [OCRAreaTemplate] = []
+    /// The OCR workspace analyses and recognises pages as they are added (T-A4.66).
+    public var workspaceAutoProcess = true
     public init() {}
     public init(from decoder: Decoder) throws {
         self.init()
@@ -30,6 +37,10 @@ public struct OCRSettings: Codable, Equatable, Sendable {
         if let v = try? c.decode(TessdataStore.Pack.self, forKey: .pack) { pack = v }
         if let v = try? c.decode(Bool.self, forKey: .offerOnScans) { offerOnScans = v }
         if let v = try? c.decode(Bool.self, forKey: .saveTextFile) { saveTextFile = v }
+        if let v = try? c.decode(Bool.self, forKey: .reviewAfterOCR) { reviewAfterOCR = v }
+        if let v = try? c.decode([OCRLanguageGroup].self, forKey: .languageGroups) { languageGroups = v }
+        if let v = try? c.decode([OCRAreaTemplate].self, forKey: .areaTemplates) { areaTemplates = v }
+        if let v = try? c.decode(Bool.self, forKey: .workspaceAutoProcess) { workspaceAutoProcess = v }
     }
 }
 

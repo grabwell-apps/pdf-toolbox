@@ -21,7 +21,14 @@ enum DialogPresenter {
             guard let win else { return }
             if let p = parent, p.attachedSheet === win { p.endSheet(win) } else { win.close() }
         }
-        win.contentViewController = NSHostingController(rootView: make(close).frame(minWidth: 420).padding(4))
+        // A grouped form has almost no height of its own, so a sheet that fits itself to its content squeezed the
+        // form away (only the title and buttons showed). Measure what the content needs once, then ask for that
+        // height (no taller than the screen; the form scrolls then), so SwiftUI keeps the sheet that big.
+        let view = make(close)
+        let fit = NSHostingController(rootView: view.frame(minWidth: 420).padding(4)).view.fittingSize
+        let screen = (parent?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+        let height = max(0, min(fit.height, screen - 120) - 8)
+        win.contentViewController = NSHostingController(rootView: view.frame(minWidth: 420, minHeight: height).padding(4))
         if let p = parent { p.beginSheet(win) } else { win.center(); win.makeKeyAndOrderFront(nil) }
     }
 }

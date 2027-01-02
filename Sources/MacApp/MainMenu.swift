@@ -78,9 +78,7 @@ enum MainMenu {
             item(String(format: L("Quit %@"), name), #selector(NSApplication.terminate(_:)), "q"),
         ]))
 
-        let recentMenu = NSMenu(title: L("Open Recent"))
-        recentMenu.addItem(item(L("Clear Menu"), #selector(NSDocumentController.clearRecentDocuments(_:))))
-        let recent = NSMenuItem(title: L("Open Recent"), action: nil, keyEquivalent: ""); recent.submenu = recentMenu
+        // No Open Recent of our own: AppKit adds its working one right after Open… (ours was a second, empty copy).
         let sessionsMenu = NSMenu(title: L("Sessions"))
         sessionsMenu.identifier = NSUserInterfaceItemIdentifier("sessions")
         sessionsMenu.delegate = app
@@ -114,9 +112,10 @@ enum MainMenu {
             sep(),
             item(L("Open…"), #selector(NSDocumentController.openDocument(_:)), "o"),
             item(L("Open from Web Address…"), #selector(AppDelegate.openFromWebAddress(_:)), "o", [.command, .shift], target: app),
-            recent, sessions,
+            sessions,
             item(L("Start Window"), #selector(AppDelegate.showStartWindow(_:)), "n", [.command, .shift], target: app),
             item(L("New from Scanner…"), #selector(AppDelegate.newFromScanner(_:)), target: app),
+            item(L("Print Assistant…"), #selector(AppDelegate.showPrintAssistant(_:)), target: app),
             sep(),
             item(L("Close"), #selector(NSWindow.performClose(_:)), "w"),
             item(L("Save"), #selector(NSDocument.save(_:)), "s"),
@@ -459,6 +458,7 @@ enum MainMenu {
             item(L("Merge…"), #selector(AppDelegate.showMergeTool(_:)), "m", [.command, .option], target: app),
             item(L("Split…"), #selector(AppDelegate.showSplitTool(_:)), target: app),
             item(L("Compare Documents…"), #selector(AppDelegate.showCompareTool(_:)), target: app),
+            item(L("Batch Compare…"), #selector(AppDelegate.showBatchCompare(_:)), target: app),
             item(L("Batch Actions…"), #selector(AppDelegate.showBatchTool(_:)), "b", [.command, .option, .shift], target: app),
             item(L("Watch Folders…"), #selector(AppDelegate.showWatchFolders(_:)), target: app),
             sep(),
@@ -468,6 +468,17 @@ enum MainMenu {
                 item(L("Add Image to Page…"), #selector(W.addImageToPage(_:))),
                 item(L("Erase Objects"), #selector(W.eraseObjects(_:))),
                 item(L("Content Properties"), #selector(W.showContentProperties(_:))),
+                item(L("Edit Text in Dialog…"), #selector(W.editSelectedTextInDialog(_:))),
+                menu(L("Text Style"), [
+                    item(L("Copy Style"), #selector(W.copyTextStyle(_:))),
+                    item(L("Apply Copied Style"), #selector(W.applyTextStyle(_:))),
+                    item(L("Apply Default Style"), #selector(W.applyDefaultTextStyle(_:))),
+                    sep(),
+                    item(L("Make Default"), #selector(W.makeDefaultTextStyle(_:))),
+                    item(L("Clear Default"), #selector(W.clearDefaultTextStyle(_:))),
+                ]),
+                item(L("Edit Text on the Page"), #selector(W.toggleEditTextInPlace(_:))),
+                item(L("Double-Click Edits One Line"), #selector(W.toggleEditLines(_:))),
                 sep(),
                 item(L("Find and Replace in Page Text…"), #selector(W.findReplacePageText(_:)), "h", [.command, .shift, .option]),
                 sep(),
@@ -486,6 +497,8 @@ enum MainMenu {
             sep(),
             item(L("Make Searchable (OCR)…"), #selector(DocumentWindowController.makeSearchable(_:))),
             item(L("Review Recognised Text…"), #selector(DocumentWindowController.reviewRecognisedText(_:))),
+            item(L("Open in OCR Workspace"), #selector(DocumentWindowController.openInOCRWorkspace(_:))),
+            item(L("OCR Workspace…"), #selector(AppDelegate.showOCRWorkspace(_:)), target: app),
             item(L("Reduce File Size…"), #selector(DocumentWindowController.reduceFileSize(_:))),
             item(L("Optimize Scanned Pages…"), #selector(DocumentWindowController.optimizeScannedPages(_:))),
             item(L("Enhance Camera Pictures…"), #selector(DocumentWindowController.enhanceCameraPictures(_:))),
@@ -494,6 +507,7 @@ enum MainMenu {
                 item(L("Mark Text for Redaction"), #selector(W.markTextForRedaction(_:))),
                 item(L("Mark Area for Redaction"), #selector(W.markAreaForRedaction(_:))),
                 item(L("Mark Pages for Redaction…"), #selector(W.markPagesForRedaction(_:))),
+                item(L("Whiteout"), #selector(W.whiteoutTool(_:))),
                 item(L("Search and Redact…"), #selector(W.searchAndRedact(_:)), "f", [.command, .shift, .option]),
                 sep(),
                 item(L("Next Redaction Mark"), #selector(W.nextRedactionMark(_:))),

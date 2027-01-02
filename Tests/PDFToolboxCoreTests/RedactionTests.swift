@@ -1,5 +1,6 @@
 import XCTest
 import PDFKit
+import ImageIO
 @testable import PDFToolboxCore
 
 /// Redaction removes content for good: nothing under a mark survives in any stream of the output, the text around
@@ -37,6 +38,19 @@ final class RedactionTests: XCTestCase {
         let after = PDFDocument(data: r.data)!.page(at: 0)!
         let nameAfter = after.selection(for: (after.string! as NSString).range(of: "Name"))!.bounds(for: after)
         XCTAssertEqual(nameAfter.minX, nameBefore.minX, accuracy: 0.5, "the text after the hole keeps its place")
+    }
+
+    /// A mark drawn snugly around one line takes nothing from the next line, even when the font's bounding box is
+    /// much taller than its line (the Mac's Helvetica: box -481…1122, line -230…770; found on a real Mac).
+    func testSnugMarkLeavesTheNextLineWhole() throws {
+        let font = "<< /Type /Font /Subtype /TrueType /BaseFont /Helvetica /FirstChar 32 /LastChar 122 /Widths [\((32...122).map { _ in "556" }.joined(separator: " "))] /FontDescriptor 4 0 R >>"
+        let desc = "<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [-951 -481 1445 1122] /ItalicAngle 0 /Ascent 770 /Descent -230 /CapHeight 717 /StemV 0 >>"
+        let d = StandardSamples.page("BT /F1 14 Tf 50 300 Td (Secret line) Tj 0 -21 Td (Public line) Tj ET", resources: "<< /Font << /F1 3 0 R >> >>", objects: [font, desc])
+        // From 6.5 pt under the first baseline to above its capitals; the next line's capitals reach 289.8.
+        let r = try Redactor.apply(try PDFFile(data: d), marks: [RedactionMark(page: 0, rect: CGRect(x: 48, y: 293.5, width: 120, height: 20))], producer: producer)
+        let s = try allStreams(r.data)
+        XCTAssertFalse(contains(s, "Secret"))
+        XCTAssertTrue(contains(s, "Public line"), String(decoding: s, as: UTF8.self))
     }
 
     func testFillAndOverlayText() throws {
@@ -238,5 +252,99 @@ final class RedactionTests: XCTestCase {
         XCTAssertEqual(area, 80, accuracy: 0.001)
         let runs = RedactGeometry.cutStroke([CGPoint(x: 0, y: 5), CGPoint(x: 10, y: 5)], mark: mark)
         XCTAssertEqual(runs.count, 2)
+    }
+
+    // MARK: round 2: blur, pixelate, whiteout (T-A7.14, T-A7.61)
+
+    /// The pictures of a file, decoded by ImageIO (JPEG streams).
+    func pictures(_ d: Data) throws -> [CGImage] {
+        let g = try PDFFile(data: d)
+        var out: [CGImage] = []
+        for n in g.objectNumbers {
+            guard case .stream(let sd, let raw) = g.object(PDFRef(n)), sd.name("Subtype") == "Image", sd.name("Filter") == "DCTDecode",
+                  let src = CGImageSourceCreateWithData(raw as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { continue }
+            out.append(img)
+        }
+        return out
+    }
+    /// Darkest and lightest grey of a picture.
+    func range(_ img: CGImage) -> (Int, Int) {
+        let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width,
+                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        let px = UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: img.width * img.height)
+        return (Int(px.min()!), Int(px.max()!))
+    }
+
+    func testBlurRemovesTextAndDrawsASoftPicture() throws {
+        var look = RedactionLook(); look.effect = .blur
+        let r = try Redactor.apply(try PDFFile(data: secretPage), marks: [RedactionMark(page: 0, rect: CGRect(x: 38, y: 292, width: 150, height: 30), look: look)], producer: producer)
+        XCTAssertFalse(text(r.data).contains("Secret"))
+        XCTAssertTrue(text(r.data).contains("Public line"))
+        let streams = try allStreams(r.data)
+        XCTAssertFalse(contains(streams, "Secret"))
+        XCTAssertTrue(contains(streams, "/GRdFx0 Do"), "the blurred picture is drawn over the area")
+        let pics = try pictures(r.data)
+        XCTAssertEqual(pics.count, 1)
+        let (lo, hi) = range(pics[0])
+        XCTAssertGreaterThan(lo, 60, "no sharp black strokes are left (darkest \(lo), lightest \(hi))")
+    }
+
+    func testPixelateMakesBlocks() throws {
+        var look = RedactionLook(); look.effect = .extraPixelate
+        let r = try Redactor.apply(try PDFFile(data: secretPage), marks: [RedactionMark(page: 0, rect: CGRect(x: 38, y: 292, width: 150, height: 30), look: look)], producer: producer)
+        XCTAssertFalse(contains(try allStreams(r.data), "Secret"))
+        let pic = try XCTUnwrap(try pictures(r.data).first)
+        // 16 pt blocks at 100 dpi are about 22 pixels: a 150 × 30 pt area has only a handful of distinct columns.
+        let ctx = CGContext(data: nil, width: pic.width, height: pic.height, bitsPerComponent: 8, bytesPerRow: pic.width,
+                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        ctx.draw(pic, in: CGRect(x: 0, y: 0, width: pic.width, height: pic.height))
+        let px = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        let row = pic.height / 2
+        var changes = 0
+        for x in 1..<pic.width where abs(Int(px[row * pic.width + x]) - Int(px[row * pic.width + x - 1])) > 12 { changes += 1 }
+        XCTAssertLessThan(changes, 14, "a pixelated row changes only at block edges (\(changes) changes over \(pic.width) pixels)")
+    }
+
+    func testEffectOnAPageThatBecomesAPicture() throws {
+        let type0 = "<< /Type /Font /Subtype /Type0 /BaseFont /Mystery /Encoding /90ms-RKSJ-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Mystery /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> >>] >>"
+        let d = StandardSamples.page("BT /F1 20 Tf 50 200 Td (Secret) Tj ET BT /F2 12 Tf 50 50 Td (Other page text) Tj ET",
+                                     resources: "<< /Font << /F1 3 0 R /F2 4 0 R >> >>", objects: [type0, helvetica])
+        var look = RedactionLook(); look.effect = .pixelate
+        let r = try Redactor.apply(try PDFFile(data: d), marks: [RedactionMark(page: 0, rect: CGRect(x: 45, y: 190, width: 100, height: 30), look: look)], producer: producer)
+        XCTAssertNotNil(r.report.rasterised[0])
+        XCTAssertFalse(contains(try allStreams(r.data), "Secret"))
+        XCTAssertFalse(contains(try allStreams(r.data), "GRdFx"), "the effect is painted into the page picture, not drawn on top")
+    }
+
+    func testEffectTravelsInTheMarkAndOldSettingsStillRead() throws {
+        var look = RedactionLook(); look.effect = .extraBlur; look.fill = "333333"
+        let a = Annotation.redactionMark(page: 0, rect: CGRect(x: 10, y: 10, width: 50, height: 20), look: look, author: "T")
+        XCTAssertEqual(a.raw.name(RedactionLook.effectKey), "extraBlur")
+        XCTAssertEqual(a.redactionLook.effect, .extraBlur)
+        XCTAssertEqual(a.interior?.hex.uppercased().replacingOccurrences(of: "#", with: ""), "333333", "other apps fill with this colour")
+        let old = try JSONDecoder().decode(RedactionLook.self, from: Data(#"{"overlayText":"x","textColour":"FFFFFF","alignment":1,"repeatText":false}"#.utf8))
+        XCTAssertNil(old.fill); XCTAssertNil(old.effect); XCTAssertEqual(old.overlayText, "x")
+        let back = try JSONDecoder().decode(RedactionLook.self, from: JSONEncoder().encode(look))
+        XCTAssertEqual(back, look)
+    }
+
+    func testBackgroundColourAroundAnArea() throws {
+        let d = StandardSamples.page("0.9 0.85 0.6 rg 0 0 400 400 re f 0 0 0 rg BT /F1 24 Tf 40 300 Td (Secret Name) Tj ET",
+                                     resources: "<< /Font << /F1 3 0 R >> >>", objects: [helvetica])
+        let doc = try XCTUnwrap(PDFDocument(data: d))
+        let hex = RedactionMarks.backgroundColour(doc, page: 0, box: [0, 0, 400, 400], areas: [CGRect(x: 38, y: 292, width: 80, height: 30)])
+        let v = Int(hex, radix: 16)!
+        XCTAssertEqual(Double((v >> 16) & 255), 0.9 * 255, accuracy: 12, hex)
+        XCTAssertEqual(Double((v >> 8) & 255), 0.85 * 255, accuracy: 12, hex)
+        XCTAssertEqual(Double(v & 255), 0.6 * 255, accuracy: 12, hex)
+    }
+
+    func testWhiteStaysWhiteNextToText() throws {
+        // The area cuts through a line of text, so the ring crosses soft letter edges: the page is still white.
+        let d = StandardSamples.page("0 0 0 rg BT /F1 24 Tf 40 300 Td (Account 4471-2210) Tj ET",
+                                     resources: "<< /Font << /F1 3 0 R >> >>", objects: [helvetica])
+        let doc = try XCTUnwrap(PDFDocument(data: d))
+        XCTAssertEqual(RedactionMarks.backgroundColour(doc, page: 0, box: [0, 0, 400, 400], areas: [CGRect(x: 120, y: 296, width: 110, height: 24)]), "FFFFFF")
     }
 }

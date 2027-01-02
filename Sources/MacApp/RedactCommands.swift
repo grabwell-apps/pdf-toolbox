@@ -46,6 +46,50 @@ extension CommentController {
         }
     }
 
+    // MARK: Whiteout (T-A7.61)
+
+    /// Removes what is under the areas at once (the redaction engine, so the content really goes) and fills them
+    /// with the colour around them. Asked once; undo until the document is closed; saving makes a new copy.
+    func whiteout(page: Int, rects: [CGRect] = [], quads: [[CGPoint]] = [], text: String = "") {
+        guard let pdf = pdfView?.document, let p = pdf.page(at: page) else { return }
+        let r = AppModel.shared.gateway.alert(L("Whiteout removes content for good"),
+            L("What is under the area is removed from the file, not just covered, and the area takes the colour around it. You can undo until the document is closed. Hidden data such as metadata stays: Remove Hidden Information removes it."),
+            buttons: [L("Whiteout"), L("Cancel")], style: .warning, suppressionID: "whiteout-explainer", window: wc?.window)
+        guard r == 0 else { return }
+        let areas = quads.isEmpty ? rects : quads.map(Annotation.quadBounds)
+        let b = p.bounds(for: .cropBox)
+        var look = RedactionLook()
+        look.fill = RedactionMarks.backgroundColour(pdf, page: page, box: [b.minX, b.minY, b.maxX, b.maxY], areas: areas)
+        var a = Annotation.redactionMark(page: page, rect: rects.count == 1 && quads.isEmpty ? rects[0] : nil,
+                                         quads: quads.isEmpty && rects.count > 1 ? rects.map(Annotation.quad) : quads,
+                                         look: look, author: author, outline: AnnotColor(hex: look.fill ?? "FFFFFF") ?? .white,
+                                         contents: settings.copyMarkedText ? text : "")
+        a.subject = L("Whiteout")
+        guard commit(L("Whiteout"), upserts: [a], select: []) else { return }
+        guard let made = all.first(where: { $0.id == a.id }) ?? redactionMarks.last else { return }
+        wc?.applyMarks([made], ask: false, sanitize: false, whiteout: true)
+        if !redaction.stayInTool { setTool(nil) }
+    }
+
+    func whiteoutSelection(_ sel: PDFSelection) {
+        guard let d = pdfView?.document else { return }
+        for page in sel.pages {
+            let lines = sel.selectionsByLine().filter { $0.pages.contains(page) }
+            let quads = lines.map { Annotation.quad($0.bounds(for: page).insetBy(dx: -0.5, dy: -0.5)) }.filter { Annotation.quadBounds($0).width > 0.5 }
+            guard !quads.isEmpty else { continue }
+            whiteout(page: d.index(for: page), quads: quads, text: lines.compactMap(\.string).joined(separator: " "))
+        }
+    }
+
+    /// A click whites out the picture under the pointer, else the word.
+    func whiteoutClick(page i: Int, at p: CGPoint) {
+        guard let page = pdfView?.document?.page(at: i) else { return }
+        if let f = try? doc?.pdfFile(), let box = RedactionMarks.imageBounds(f, page: i).first(where: { $0.contains(p) }) {
+            whiteout(page: i, rects: [box]); return
+        }
+        if let w = page.selectionForWord(at: p), let s = w.string, !s.trimmingCharacters(in: .whitespaces).isEmpty { whiteoutSelection(w) }
+    }
+
     /// A box or highlight that looks like redaction but hides nothing (T-A7.24): offer the real thing.
     func checkLookalike(_ made: [Annotation]) {
         guard redaction.warnLookalike, let a = made.first(where: RedactionMarks.looksLikeRedaction) else { return }
@@ -81,6 +125,14 @@ extension DocumentWindowController {
     }
     @objc func markAreaForRedaction(_ s: Any?) { explainRedactionOnce(); comments.setTool(.redactArea) }
 
+    /// Whiteout (T-A7.61): selected text at once, else the tool.
+    @objc func whiteoutTool(_ s: Any?) {
+        if let sel = viewer.pdfView.currentSelection, !(sel.string ?? "").isEmpty {
+            comments.whiteoutSelection(sel); viewer.pdfView.clearSelection(); return
+        }
+        comments.setTool(.whiteout)
+    }
+
     /// Whole pages (T-A7.2): one mark covering each page, so it can be reviewed like the others.
     @objc func markPagesForRedaction(_ s: Any?) {
         guard let ctx = pageContext else { return }
@@ -114,8 +166,9 @@ extension DocumentWindowController {
 
     /// Applies some marks with the saved options (instant mode, Apply This Mark, Apply & Save).
     @discardableResult
-    func applyMarks(_ marks: [Annotation]?, ask: Bool, sanitize: Bool? = nil) -> Bool {
+    func applyMarks(_ marks: [Annotation]?, ask: Bool, sanitize: Bool? = nil, whiteout: Bool = false) -> Bool {
         let m = ApplyRedactionsModel(wc: self)
+        m.whiteout = whiteout
         m.only = marks.map { Set($0.compactMap { $0.ref?.num }) }
         m.rememberChoices = false
         if let sanitize { m.thenRemoveHidden = sanitize }
@@ -232,6 +285,8 @@ final class ApplyRedactionsModel: ObservableObject {
     var only: Set<Int>?
     /// The dialog's choices are kept for next time; quick applies don't change them.
     var rememberChoices = true
+    /// A whiteout: its own undo name, and no report unless nothing was found under it.
+    var whiteout = false
     private(set) var report: RedactionReport?
 
     init(wc: DocumentWindowController) {
@@ -266,11 +321,17 @@ final class ApplyRedactionsModel: ObservableObject {
             if rememberChoices {
                 AppModel.shared.settings.update { $0.redaction.removeOverlapping = removeOverlapping; $0.redaction.sanitizeAfterApply = thenRemoveHidden }
             }
-            d.replaceData(r.data, actionName: marks.count == 1 ? L("Apply Redaction") : L("Apply Redactions"), keepView: true)
+            d.replaceData(r.data, actionName: whiteout ? L("Whiteout") : marks.count == 1 ? L("Apply Redaction") : L("Apply Redactions"), keepView: true)
             d.appliedRedaction = true
             AppModel.shared.lastRedactionReport = r.report
             let summary = Self.summary(r.report, marks: marks.count)
-            if thenRemoveHidden {
+            if whiteout {
+                if r.report.nothingFound {
+                    AppModel.shared.gateway.alert(L("Nothing was found under the whiteout"),
+                        L("The area is filled, but no text, picture or drawing was found under it. If something still shows there, it may be part of a scanned page picture that the area only partly covered."),
+                        buttons: [L("OK")], style: .informational, suppressionID: nil, window: wc.window)
+                }
+            } else if thenRemoveHidden {
                 DispatchQueue.main.async { [weak wc] in wc?.removeHiddenInformation(nil) }
             } else {
                 AppModel.shared.gateway.alert(L("Redaction applied"), summary, buttons: [L("OK")], style: .informational, suppressionID: "redaction-applied", window: wc.window)
@@ -306,7 +367,7 @@ struct ApplyRedactionsDialog: View {
     let close: () -> Void
     var body: some View {
         DialogFrame(title: L("Apply Redactions"), action: L("Apply"), error: $model.error, close: close, run: model.run) {
-            Text(String(format: L("%d marks in this document."), model.markCount)).foregroundColor(.secondary)
+            Text(model.markCount == 1 ? L("1 mark in this document.") : String(format: L("%d marks in this document."), model.markCount)).foregroundColor(.secondary)
             PageTargetView(target: $model.target, hasSelection: false)
             Section(L("Remove under the marks")) {
                 Toggle(L("Text"), isOn: $model.text)
@@ -340,6 +401,17 @@ struct RedactPagesDialog: View {
     }
 }
 
+/// How an applied area looks: a colour, blank, or a blurred or pixelated picture (T-A7.14).
+enum AreaStyle: Hashable {
+    case fill, blank, effect(RedactionLook.Effect)
+    static func name(_ e: RedactionLook.Effect) -> String {
+        switch e {
+        case .blur: return L("Blurred"); case .extraBlur: return L("Blurred strongly")
+        case .pixelate: return L("Pixelated"); case .extraPixelate: return L("Pixelated strongly")
+        }
+    }
+}
+
 /// Mark look (T-A7.13–T-A7.15, T-A7.39): the selected marks, or the defaults for new marks.
 struct RedactionLookDialog: View {
     let controller: DocumentWindowController
@@ -347,7 +419,7 @@ struct RedactionLookDialog: View {
     let close: () -> Void
     @State var look: RedactionLook
     @State var fill: Color
-    @State var noFill: Bool
+    @State var style: AreaStyle
     @State var textColour: Color
     @State var outline: Color
     @State var autoSize: Bool
@@ -361,7 +433,7 @@ struct RedactionLookDialog: View {
         let l = marks.first?.redactionLook ?? s.look
         _look = State(initialValue: l)
         _fill = State(initialValue: Color(hex: l.fill ?? "000000"))
-        _noFill = State(initialValue: l.fill == nil)
+        _style = State(initialValue: l.effect.map(AreaStyle.effect) ?? (l.fill == nil ? .blank : .fill))
         _textColour = State(initialValue: Color(hex: l.textColour))
         _outline = State(initialValue: Color(hex: marks.first?.color?.hex ?? s.outline))
         _autoSize = State(initialValue: l.fontSize == nil)
@@ -374,8 +446,19 @@ struct RedactionLookDialog: View {
                 ColorPicker(L("Outline"), selection: $outline, supportsOpacity: false)
             }
             Section(L("After applying")) {
-                Toggle(L("No fill (leave the area blank)"), isOn: $noFill)
-                if !noFill { ColorPicker(L("Fill"), selection: $fill, supportsOpacity: false) }
+                Picker(L("Area"), selection: $style) {
+                    Text(L("Filled with a colour")).tag(AreaStyle.fill)
+                    Text(L("Left blank")).tag(AreaStyle.blank)
+                    Divider()
+                    ForEach(RedactionLook.Effect.allCases, id: \.self) { e in Text(AreaStyle.name(e)).tag(AreaStyle.effect(e)) }
+                }
+                if style == .fill { ColorPicker(L("Fill"), selection: $fill, supportsOpacity: false) }
+                if case .effect = style {
+                    Text(L("What is under the mark is still removed from the file; the area then shows a blurred or pixelated picture of it. For text that must not be guessed, a solid fill is the safest."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ColorPicker(L("Fill in other apps"), selection: $fill, supportsOpacity: false)
+                        .help(L("Other PDF apps don’t know blur or pixelate; they fill the area with this colour when they apply the mark."))
+                }
                 TextField(L("Overlay text"), text: $look.overlayText)
                 Menu(L("Insert Code")) {
                     ForEach(AppModel.shared.settings.settings.redaction.allCodeSets) { set in
@@ -402,7 +485,8 @@ struct RedactionLookDialog: View {
 
     func run() -> Bool {
         var l = look
-        l.fill = noFill ? nil : fill.hexString
+        l.fill = style == .blank ? nil : fill.hexString
+        if case .effect(let e) = style { l.effect = e } else { l.effect = nil }
         l.textColour = textColour.hexString
         l.fontSize = autoSize ? nil : size
         Self.save(l, outline: outline.hexString, marks: marks, makeDefault: makeDefault, controller: controller)

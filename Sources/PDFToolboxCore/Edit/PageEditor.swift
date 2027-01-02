@@ -5,7 +5,10 @@ import UniformTypeIdentifiers
 
 /// How new or rewritten page text looks (T-A8.107, T-A8.108).
 public struct PageTextStyle: Codable, Equatable, Sendable {
-    public enum Alignment: String, Codable, CaseIterable, Sendable { case left, center, right }
+    public enum Alignment: String, Codable, CaseIterable, Sendable { case left, center, right, justify }
+    /// How the letters are painted: filled, outlined, both, or invisible (searchable only).
+    public enum Paint: String, Codable, CaseIterable, Sendable { case fill, stroke, fillAndStroke, invisible }
+    public enum List: String, Codable, CaseIterable, Sendable { case none, bullet, numbers, letters, roman }
     /// A font from the document ("ABCDEF+Garamond") or an installed font's name.
     public var font = "Arial"
     public var size = 12.0
@@ -14,8 +17,149 @@ public struct PageTextStyle: Codable, Equatable, Sendable {
     /// Distance between baselines as a multiple of the size.
     public var lineHeight = 1.2
     public var opacity = 1.0
+    // Letters (T-A8.107).
+    public var paint = Paint.fill
+    public var strokeColour = "000000"
+    public var strokeWidth = 0.5
+    /// Extra space after each letter, in points.
+    public var characterSpacing = 0.0
+    /// Width of the letters in per cent.
+    public var horizontalScale = 100.0
+    /// Baseline shift in points (up is positive).
+    public var rise = 0.0
+    public var underline = false
+    public var strikethrough = false
+    // Paragraphs (T-A8.108), in points.
+    public var indentLeft = 0.0
+    public var indentRight = 0.0
+    /// The first line's extra indent (negative hangs it out).
+    public var indentFirst = 0.0
+    public var spaceAfter = 0.0
+    public var list = List.none
+    /// Long words are broken with a hyphen at the end of a line.
+    public var hyphenate = false
     public init() {}
     public init(font: String, size: Double, colour: String = "000000") { self.font = font; self.size = size; self.colour = colour }
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func get<T: Decodable>(_ k: CodingKeys, _ v: inout T) { if let x = try? c.decode(T.self, forKey: k) { v = x } }
+        get(.font, &font); get(.size, &size); get(.colour, &colour); get(.alignment, &alignment); get(.lineHeight, &lineHeight)
+        get(.opacity, &opacity); get(.paint, &paint); get(.strokeColour, &strokeColour); get(.strokeWidth, &strokeWidth)
+        get(.characterSpacing, &characterSpacing); get(.horizontalScale, &horizontalScale); get(.rise, &rise)
+        get(.underline, &underline); get(.strikethrough, &strikethrough); get(.indentLeft, &indentLeft); get(.indentRight, &indentRight)
+        get(.indentFirst, &indentFirst); get(.spaceAfter, &spaceAfter); get(.list, &list); get(.hyphenate, &hyphenate)
+    }
+
+    /// The look of the letters only (font, size, colours and effects), for Copy Style / Apply Style (T-A8.109).
+    public func lettersOnly(keeping p: PageTextStyle) -> PageTextStyle {
+        var s = self
+        s.alignment = p.alignment; s.lineHeight = p.lineHeight; s.indentLeft = p.indentLeft; s.indentRight = p.indentRight
+        s.indentFirst = p.indentFirst; s.spaceAfter = p.spaceAfter; s.list = p.list; s.hyphenate = p.hyphenate
+        return s
+    }
+
+    /// The marker in front of paragraph `n` (counting from 0) of a list.
+    public func marker(_ n: Int) -> String {
+        switch list {
+        case .none: return ""
+        case .bullet: return "•"
+        case .numbers: return "\(n + 1)."
+        case .letters:
+            var k = n, t = ""
+            repeat { t = String(UnicodeScalar(UInt8(97 + k % 26))) + t; k = k / 26 - 1 } while k >= 0
+            return t + ")"
+        case .roman:
+            let table: [(Int, String)] = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]
+            var v = n + 1, t = ""
+            for (a, r) in table { while v >= a { t += r; v -= a } }
+            return t + "."
+        }
+    }
+}
+
+/// Lines of page text laid out for writing: where each starts, its glyphs, and extra space at its spaces.
+public struct PageTextLayout {
+    public struct Line { public var text: String; public var x: Double; public var y: Double; public var width: Double; public var justifyExtra: Double }
+    public var lines: [Line] = []
+
+    /// Lays out `text` from the top-left corner `r.origin` (width 0 grows with the text), the first baseline at
+    /// `firstBaseline`. `measure` gives a string's width in points with the letters' spacing and scale.
+    public static func make(_ text: String, in r: CGRect, style st: PageTextStyle, firstBaseline: Double,
+                            measure: (String) -> Double) -> PageTextLayout {
+        var out = PageTextLayout()
+        var y = firstBaseline
+        let fixed = r.width > 0
+        var n = 0
+        for para in text.components(separatedBy: "\n") {
+            let marker = para.isEmpty ? "" : st.marker(n)
+            if !para.isEmpty, st.list != .none { n += 1 }
+            let markerRoom = marker.isEmpty ? 0 : max(measure(marker + " "), st.size * 1.5)
+            let firstStart = st.indentLeft + st.indentFirst
+            let restStart = st.indentLeft + markerRoom + (st.list == .none ? 0 : st.indentFirst)
+            let firstTextStart = firstStart + markerRoom
+            var lineStart = firstTextStart
+            let right = Double(r.width) - st.indentRight
+            var words = para.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            var line = ""
+            var paraLines: [(String, Double)] = []
+            while !words.isEmpty {
+                let word = words.removeFirst()
+                let next = line.isEmpty ? word : line + " " + word
+                let room = right - lineStart
+                if !fixed || measure(next) <= room + 0.5 || (line.isEmpty && !st.hyphenate) { line = next; continue }
+                // Too long: break the word with a hyphen when asked and possible.
+                if st.hyphenate, let (head, tail) = hyphenated(word, prefix: line.isEmpty ? "" : line + " ", room: room, measure: measure) {
+                    paraLines.append(((line.isEmpty ? "" : line + " ") + head + "-", lineStart))
+                    words.insert(tail, at: 0)
+                } else if line.isEmpty {
+                    paraLines.append((word, lineStart))
+                    lineStart = restStart; continue
+                } else {
+                    paraLines.append((line, lineStart)); words.insert(word, at: 0)
+                }
+                line = ""
+                lineStart = restStart
+            }
+            paraLines.append((line, lineStart))
+            for (k, (t, start)) in paraLines.enumerated() {
+                let w = measure(t)
+                var x = Double(r.minX) + start
+                var extra = 0.0
+                if fixed {
+                    let room = right - start
+                    switch st.alignment {
+                    case .left: break
+                    case .center: x += (room - w) / 2
+                    case .right: x += room - w
+                    case .justify:
+                        let spaces = t.filter { $0 == " " }.count
+                        if k < paraLines.count - 1, spaces > 0, room > w { extra = (room - w) / Double(spaces) }
+                    }
+                }
+                out.lines.append(Line(text: t, x: x, y: y, width: extra > 0 ? Double(r.width) - st.indentRight - start : w, justifyExtra: extra))
+                if k == 0, !marker.isEmpty { out.lines.append(Line(text: marker, x: Double(r.minX) + firstStart, y: y, width: measure(marker), justifyExtra: 0)) }
+                y -= st.lineHeight * st.size
+            }
+            y -= st.spaceAfter
+        }
+        return out
+    }
+
+    /// The word split at a hyphenation point so that `prefix + head + "-"` fits in `room`.
+    static func hyphenated(_ word: String, prefix: String, room: Double, measure: (String) -> Double) -> (String, String)? {
+        let ns = word as NSString
+        let loc = CFLocaleCopyCurrent()
+        var before = ns.length
+        while before > 1 {
+            let h = CFStringGetHyphenationLocationBeforeIndex(word as CFString, before, CFRange(location: 0, length: ns.length), 0, loc, nil)
+            guard h != kCFNotFound, h > 1, h < ns.length - 1 else { return nil }
+            let head = ns.substring(to: h), tail = ns.substring(from: h)
+            if measure(prefix + head + "-") <= room + 0.5 { return (head, tail) }
+            before = h
+        }
+        return nil
+    }
 }
 
 /// One change to a page's own content (M12).
@@ -398,42 +542,59 @@ public enum PageEditor {
             return (font, name)
         }
 
-        /// New text from a top-left point, wrapped at the width when given (T-A8.106).
+        /// New text from a top-left point, wrapped at the width when given (T-A8.106), in the style's letters and
+        /// paragraphs (T-A8.107, T-A8.108).
         mutating func addText(_ r: CGRect, _ text: String, _ st: PageTextStyle, firstBaseline: CGFloat?) throws {
-            guard let (font, name) = try editFont(st.font, for: text) else { throw PageEditError.noFont(text) }
-            let size = st.size
-            // Lines: the text's own breaks, then wrapping by words.
-            var lines: [String] = []
-            for para in text.components(separatedBy: "\n") {
-                var line = ""
-                for word in para.split(separator: " ", omittingEmptySubsequences: false) {
-                    let next = line.isEmpty ? String(word) : line + " " + word
-                    if !line.isEmpty, r.width > 0, font.width(next) * size / 1000 > Double(r.width) { lines.append(line); line = String(word) } else { line = next }
-                }
-                lines.append(line)
+            let markers = (0..<max(1, text.components(separatedBy: "\n").count)).map { st.marker($0) }.joined()
+            guard let (font, name) = try editFont(st.font, for: text + markers) else { throw PageEditError.noFont(text) }
+            let size = st.size, scale = st.horizontalScale / 100
+            func measure(_ s: String) -> Double {
+                guard let g = font.shape(s) else { return 0 }
+                return (g.reduce(0) { $0 + $1.advance + $1.gap } * size / 1000 + st.characterSpacing * Double(g.count)) * scale
             }
+            let first = Double(firstBaseline ?? (r.minY - CGFloat(font.ascent * size)))
+            let layout = PageTextLayout.make(text, in: r, style: st, firstBaseline: first, measure: measure)
+            let spaceGlyph: Int? = font.sys.cmap[32].map { Int($0) }
             var ops: [PDFContent.Op] = [PDFContent.Op("q", [])]
             if st.opacity < 1 { ops.append(PDFContent.Op("gs", [.name(opacityState(st.opacity))])) }
             ops.append(PDFContent.Op("BT", []))
             ops.append(PDFContent.Op("Tf", [.name(name), PageEditor.num(size)]))
             ops.append(PageEditor.colourOp(st.colour, stroke: false))
-            var y = Double(firstBaseline ?? (r.minY - CGFloat(font.ascent * size)))
-            for line in lines {
-                guard let glyphs = font.shape(line) else { throw PageEditError.noFont(line) }
-                let width = glyphs.reduce(0) { $0 + $1.advance + $1.gap } * size / 1000
-                var x = Double(r.minX)
-                if r.width > 0 {
-                    switch st.alignment {
-                    case .left: break
-                    case .center: x += (Double(r.width) - width) / 2
-                    case .right: x += Double(r.width) - width
-                    }
-                }
-                ops.append(PDFContent.Op("Tm", [.int(1), .int(0), .int(0), .int(1), PageEditor.num(x), PageEditor.num(y)]))
-                if !glyphs.isEmpty { ops.append(PDFContent.Op("TJ", [font.tj(glyphs)])) }
-                y -= st.lineHeight * size
+            switch st.paint {
+            case .fill: break
+            case .stroke: ops.append(PDFContent.Op("Tr", [.int(1)]))
+            case .fillAndStroke: ops.append(PDFContent.Op("Tr", [.int(2)]))
+            case .invisible: ops.append(PDFContent.Op("Tr", [.int(3)]))
             }
-            ops += [PDFContent.Op("ET", []), PDFContent.Op("Q", [])]
+            if st.paint == .stroke || st.paint == .fillAndStroke {
+                ops.append(PageEditor.colourOp(st.strokeColour, stroke: true))
+                ops.append(PDFContent.Op("w", [PageEditor.num(st.strokeWidth)]))
+            }
+            if st.characterSpacing != 0 { ops.append(PDFContent.Op("Tc", [PageEditor.num(st.characterSpacing)])) }
+            if st.horizontalScale != 100 { ops.append(PDFContent.Op("Tz", [PageEditor.num(st.horizontalScale)])) }
+            if st.rise != 0 { ops.append(PDFContent.Op("Ts", [PageEditor.num(st.rise)])) }
+            for line in layout.lines {
+                guard var glyphs = font.shape(line.text) else { throw PageEditError.noFont(line.text) }
+                if line.justifyExtra > 0, let sp = spaceGlyph {
+                    let add = line.justifyExtra * 1000 / (size * scale)
+                    for k in glyphs.indices where glyphs[k].gid == sp { glyphs[k].gap += add }
+                }
+                ops.append(PDFContent.Op("Tm", [.int(1), .int(0), .int(0), .int(1), PageEditor.num(line.x), PageEditor.num(line.y)]))
+                if !glyphs.isEmpty { ops.append(PDFContent.Op("TJ", [font.tj(glyphs)])) }
+            }
+            ops.append(PDFContent.Op("ET", []))
+            // Underline and strikethrough: thin bars in the text colour under and through each line.
+            if st.underline || st.strikethrough, st.paint != .invisible {
+                ops.append(PageEditor.colourOp(st.colour, stroke: false))
+                let t = max(0.5, size * 0.05)
+                for line in layout.lines where !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let w = line.width
+                    if st.underline { ops.append(PDFContent.Op("re", [PageEditor.num(line.x), PageEditor.num(line.y + st.rise - size * 0.12), PageEditor.num(w), PageEditor.num(t)])) }
+                    if st.strikethrough { ops.append(PDFContent.Op("re", [PageEditor.num(line.x), PageEditor.num(line.y + st.rise + size * 0.28), PageEditor.num(w), PageEditor.num(t)])) }
+                    ops.append(PDFContent.Op("f", []))
+                }
+            }
+            ops.append(PDFContent.Op("Q", []))
             appended += ops
         }
 

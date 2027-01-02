@@ -31,7 +31,11 @@ final class ContentEditController: NSObject {
     var locked: [Int: [CGRect]] = [:]
     var hover: (page: Int, id: Int)?
     /// The settings for new text (T-A8.109 Make Default).
-    var textStyle = PageTextStyle()
+    var textStyle = AppModel.shared.settings.settings.contentText.defaultStyle
+    /// Copy Style / Apply Style (T-A8.109).
+    var copiedStyle: PageTextStyle?
+    /// The text box open on the page, if any (M20).
+    var inline: InlineEdit?
     /// Fonts already reported as replaced in this document (the notice comes once per document).
     var reportedSubstitutions = Set<String>()
     var onChange: (() -> Void)?
@@ -118,6 +122,7 @@ final class ContentEditController: NSObject {
     func tip(_ s: String) { lastTip = s; pdfView?.onTip?(s) }
     var lastTip = ""
     func stop() {
+        commitInline()
         active = false
         selection = nil
         drag = .none
@@ -145,6 +150,8 @@ final class ContentEditController: NSObject {
 
     func mouseDown(_ e: NSEvent) -> Bool {
         guard active, let (page, p) = pagePoint(e) else { return false }
+        // A click outside the text box keeps what was typed.
+        if inline != nil { commitInline() }
         switch tool {
         case .addText:
             addTextAsk(page: page, at: p)
@@ -163,9 +170,7 @@ final class ContentEditController: NSObject {
         let hit = model(page)?.object(at: p, kinds: filter.kinds)
         if e.clickCount == 2, let o = hit, o.kind == .text {
             selection = (page, [o.id])
-            if e.modifierFlags.contains(.option), let line = o.lines.firstIndex(where: { l in l.contains { o.runs[$0].bounds.insetBy(dx: -1, dy: -1).contains(p) } }) {
-                editLineAsk(page: page, object: o, line: line)
-            } else { editTextAsk(page: page, object: o) }
+            editTextOnDoubleClick(page: page, object: o, at: p, option: e.modifierFlags.contains(.option))
             return true
         }
         if let o = hit {
@@ -284,8 +289,10 @@ final class ContentEditController: NSObject {
         if reselect.isEmpty { selection = nil } else if let m = model(page) {
             var ids = Set<Int>()
             for (k, r) in reselect {
-                let best = m.objects.filter { $0.kind == k && !ids.contains($0.id) }.min { dist($0.bounds, r) < dist($1.bounds, r) }
-                if let b = best, dist(b.bounds, r) < 3 { ids.insert(b.id) }
+                // Edited text can grow or shrink by lines, but its top-left corner stays put.
+                let near: (CGRect, CGRect) -> CGFloat = k == .text ? { abs($0.minX - $1.minX) + abs($0.maxY - $1.maxY) } : dist
+                let best = m.objects.filter { $0.kind == k && !ids.contains($0.id) }.min { near($0.bounds, r) < near($1.bounds, r) }
+                if let b = best, near(b.bounds, r) < 3 { ids.insert(b.id) }
             }
             selection = ids.isEmpty ? nil : (page, ids)
         }
@@ -397,8 +404,8 @@ final class ContentEditController: NSObject {
     /// The text of a paragraph in a dialog; an empty text deletes it (T-A8.104).
     func editTextAsk(page: Int, object o: PageObject) {
         guard !isLocked(page, o) else { tip(L("Locked. Choose Unlock to change it.")); return }
-        TextEditDialog.present(on: wc?.window, title: L("Edit Text"), text: o.text, style: PageTextStyle(font: o.fontName, size: o.fontSize, colour: o.fill ?? "000000"),
-                               fonts: availableFonts(including: o.fontName)) { [weak self] text, style, styleChanged in
+        TextEditDialog.present(on: wc?.window, title: L("Edit Text"), text: o.text, style: style(of: o),
+                               fonts: availableFonts(including: o.fontName)) { [weak self] text, style, styleChanged, _ in
             self?.replaceText(page: page, object: o, text: text, style: styleChanged ? style : nil)
         }
     }
@@ -415,8 +422,8 @@ final class ContentEditController: NSObject {
         apply(L("Edit Text"), page: page, [.lines(object: o.id, [line: text])], reselect: [(.text, o.bounds)])
     }
     func addTextAsk(page: Int, at p: CGPoint) {
-        TextEditDialog.present(on: wc?.window, title: L("Add Text"), text: "", style: textStyle, fonts: availableFonts(including: textStyle.font)) { [weak self] text, style, _ in
-            self?.addText(page: page, at: p, text: text, style: style)
+        TextEditDialog.present(on: wc?.window, title: L("Add Text"), text: "", style: textStyle, fonts: availableFonts(including: textStyle.font), allowWidth: true) { [weak self] text, style, _, width in
+            self?.addText(page: page, at: p, text: text, style: style, width: CGFloat(width))
         }
     }
     func addText(page: Int, at p: CGPoint, text: String, style: PageTextStyle, width: CGFloat = 0) {

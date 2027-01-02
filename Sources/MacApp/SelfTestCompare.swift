@@ -228,5 +228,63 @@ extension SelfTest {
         ToolWindow.open["compare"]?.window?.close()
         gw.chooseAnswers = []
         doc.close()
+
+        // Batch compare (M17).
+        let bdir = dir.appendingPathComponent("batch-compare")
+        for sub in ["old", "new", "out"] { try FileManager.default.createDirectory(at: bdir.appendingPathComponent(sub), withIntermediateDirectories: true) }
+        try comparePDF([["The quick brown fox.", "Kept line."]]).write(to: bdir.appendingPathComponent("old/plan_v1.pdf"))
+        try comparePDF([["The slow brown fox.", "Kept line."]]).write(to: bdir.appendingPathComponent("new/plan_v2.pdf"))
+        try comparePDF([["Same words."]]).write(to: bdir.appendingPathComponent("old/notes.pdf"))
+        try comparePDF([["Same words."]]).write(to: bdir.appendingPathComponent("new/notes.pdf"))
+        let bm = BatchCompareModel()
+        bm.setup = BatchCompare.Setup()
+        check(bm.problem() == L("Add the old versions."), "batch compare asks for the old versions first")
+        gw.chooseAnswers = [[bdir.appendingPathComponent("old")], [bdir.appendingPathComponent("new")]]
+        bm.addFolderAsk(new: false); bm.addFolderAsk(new: true)
+        check(bm.oldFiles.count == 2 && bm.newFiles.count == 2, "folders add their PDFs to each list")
+        bm.setup.ignoreInNames = "_v#"
+        bm.showPairs()
+        check(bm.showingPairs && bm.pairs.count == 2, "Show Pairs matches files by name, ignoring the version number")
+        if bm.pairs.count == 2 {
+            let before = bm.pairs
+            bm.movePairOld(from: 0, to: 1)
+            check(bm.pairs[0].oldFile == before[1].oldFile && bm.pairs[1].oldFile == before[0].oldFile, "dragging an old version onto another row swaps them")
+            bm.movePairOld(from: 0, to: 1)
+            bm.usePairs()
+            check(bm.setup.pairs?.count == 2 && !bm.showingPairs, "the pairs are kept with the setup")
+        }
+        bm.setup.outputFolder = bdir.appendingPathComponent("out").path
+        bm.setup.outputs.consolidated = true
+        bm.setup.summary = .pdf
+        b = gw.log.count
+        bm.run()
+        let br = bm.report
+        check(br?.results.count == 2 && br?.failed == 0, "batch compare runs every pair")
+        check((br?.results.first { ($0.pair.newFile as NSString).lastPathComponent == "plan_v2.pdf" }?.differences ?? 0) > 0, "the changed pair has differences")
+        check(br?.summaryFile.map { FileManager.default.fileExists(atPath: $0) } == true && gw.log.dropFirst(b).contains { $0.hasPrefix("after-saving open Batch compare summary") },
+              "the summary is written and opened")
+        check(FileManager.default.fileExists(atPath: bdir.appendingPathComponent("out/plan_v2 (consolidated).pdf").path), "a consolidated report is made per new version")
+        let setupURL = bdir.appendingPathComponent("setup.gpdfcompare")
+        gw.saveAnswers = [setupURL]
+        bm.saveSetup()
+        let reopened = BatchCompareModel()
+        gw.chooseAnswers = [[setupURL]]
+        reopened.openSetup()
+        check(reopened.setup.oldItems == bm.setup.oldItems && reopened.setup.pairs == bm.setup.pairs && reopened.setup.outputs.consolidated,
+              "a saved setup opens with its lists, pairs and results")
+        let bar2 = MainMenu.build(target: AppDelegate())
+        let toolsMenu = bar2.items.first { $0.title == L("Tools") }?.submenu
+        check(toolsMenu?.items.contains { $0.title == L("Batch Compare…") } == true || toolsMenu?.items.contains { $0.submenu?.items.contains { $0.title == L("Batch Compare…") } == true } == true,
+              "Tools holds Batch Compare")
+        AppDelegate().showBatchCompare(nil)
+        check(ToolWindow.open["batch-compare"] != nil, "Batch Compare opens its window")
+        ToolWindow.open["batch-compare"]?.close()
+        gw.chooseAnswers = []; gw.saveAnswers = []
+        if let m0 = Optional(m), m0.result != nil {
+            let cURL = dir.appendingPathComponent("consolidated.pdf")
+            gw.saveAnswers = [cURL]
+            check(m0.saveConsolidated() == cURL && (try? PDFFile(data: Data(contentsOf: cURL))).map { AnnotationReader.read($0).contains { $0.kind == .note && $0.contents.contains(L("Comparison summary")) } } == true,
+                  "the Compare window saves a consolidated report with its summary note")
+        }
     }
 }

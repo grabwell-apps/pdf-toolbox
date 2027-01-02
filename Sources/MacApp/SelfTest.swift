@@ -27,31 +27,23 @@ enum SelfTest {
             AppModel.shared.settings.removeScratchDomain()
         }
         do {
-            // GPDF_SELFTEST_ONLY=measure runs one group (for quick checks while building); a full run is the default.
-            if ProcessInfo.processInfo.environment["GPDF_SELFTEST_ONLY"] == "measure" {
-                try measureTests(dir, gw)
-                print("selftest (measure only): \(passes) checks passed, \(failures.count) failed")
+            // GPDF_SELFTEST_ONLY=measure,compare runs only those groups (for quick checks while building); a full run
+            // is the default.
+            let groups: [(String, (URL, RecordingGateway) throws -> Void)] = [
+                ("viewer", viewerTests), ("viewertools", viewerToolTests), ("password", passwordTests), ("opening", openingTests),
+                ("pages", pageTests), ("security", securityTests), ("comments", commentTests), ("forms", formTests),
+                ("catchup", catchupTests), ("signatures", signatureTests), ("ocr", ocrTests), ("marks", pageMarkTests),
+                ("convert", convertTests), ("redaction", redactionTests), ("compare", compareTests), ("edit", contentEditTests),
+                ("batch", batchTests), ("ai", aiTests), ("measure", measureTests), ("print", printTests), ("shortcuts", shortcutsTests),
+            ]
+            if let only = ProcessInfo.processInfo.environment["GPDF_SELFTEST_ONLY"], !only.isEmpty {
+                let names = Set(only.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+                for (name, run) in groups where names.contains(name) { try run(dir, gw) }
+                print("selftest (\(only) only): \(passes) checks passed, \(failures.count) failed")
+                for f in failures { print("  failed: \(f)") }
                 return failures.isEmpty
             }
-            try viewerTests(dir, gw)
-            try viewerToolTests(dir, gw)
-            try passwordTests(dir, gw)
-            try openingTests(dir, gw)
-            try pageTests(dir, gw)
-            try securityTests(dir, gw)
-            try commentTests(dir, gw)
-            try formTests(dir, gw)
-            try catchupTests(dir, gw)
-            try signatureTests(dir, gw)
-            try ocrTests(dir, gw)
-            try pageMarkTests(dir, gw)
-            try convertTests(dir, gw)
-            try redactionTests(dir, gw)
-            try compareTests(dir, gw)
-            try contentEditTests(dir, gw)
-            try batchTests(dir, gw)
-            try aiTests(dir, gw)
-            try measureTests(dir, gw)
+            for (_, run) in groups { try run(dir, gw) }
             menuAndSearchTests(dir, gw)
             settingsTests()
             windowTests()
@@ -198,6 +190,12 @@ enum SelfTest {
         wc.wholeWords = false; wc.matchCase = true; wc.findNow("Hello")
         check(wc.results.count == 5, "match case finds only ‘Hello…’ (\(wc.results.count))")
         wc.matchCase = false; wc.findNow("zzz-nothing"); check(wc.results.isEmpty, "a missing word finds nothing")
+        // After a change the document is a new copy: searches on it must still report back (they hung before).
+        if let data = doc.currentData {
+            doc.replaceData(data, actionName: "Same")
+            check(doc.pdf?.delegate === wc, "a changed document still reports search results to its window")
+            doc.undoManager?.undo()
+        }
         check(DocumentWindowController.wholeWord(found: "help", around: " help.") && !DocumentWindowController.wholeWord(found: "help", around: "helpe"),
               "whole-word rule")
 
@@ -224,6 +222,27 @@ enum SelfTest {
         check(gw.log.count == before + 1 && gw.log.last?.hasPrefix("open ") == true, "trusted site opens without asking")
         v.pdfViewWillClick(onLink: v.pdfView, with: URL(string: "file:///etc/hosts")!)
         check(gw.log.last == "alert This link wasn’t opened", "file links are refused")
+        // Links to other PDF files: relative paths from the document's folder; only existing PDFs.
+        let linkDir = dir.appendingPathComponent("links", isDirectory: true)
+        try? FileManager.default.createDirectory(at: linkDir, withIntermediateDirectories: true)
+        let other = linkDir.appendingPathComponent("a (compared).pdf")
+        try? samplePDF(pages: 2).write(to: other)
+        check(ViewerController.remotePDF(URL(string: "a%20(compared).pdf")!, base: linkDir)?.path == other.standardizedFileURL.path, "a relative link to a PDF leads to it")
+        check(ViewerController.remotePDF(other, base: nil) != nil, "an absolute link to a PDF leads to it")
+        check(ViewerController.remotePDF(URL(string: "missing.pdf")!, base: linkDir) == nil, "a link to a missing PDF leads nowhere")
+        check(ViewerController.remotePDF(URL(fileURLWithPath: "/bin/sh"), base: nil) == nil, "a link to a program leads nowhere")
+        // PDFKit gives no address for a relative link (found on a real Mac: reading it stopped the app); the name comes
+        // from the file.
+        if let f = try? PDFFile(data: samplePDF(pages: 1)),
+           let linked = try? LinkTools.apply(f, add: [.init(page: 0, rect: CGRect(x: 40, y: 40, width: 120, height: 20), action: .file("a (compared).pdf", newWindow: true))], producer: "Test"),
+           let ld = PDFDocument(data: linked), let act = ld.page(at: 0)?.annotations.first?.action as? PDFActionRemoteGoTo {
+            let name = ViewerController.linkedFileName(of: act, in: ld, file: try? PDFFile(data: linked))
+            check(name == "a (compared).pdf" && ViewerController.remotePDF(named: name ?? "", base: linkDir)?.path == other.standardizedFileURL.path,
+                  "a relative link's file is read from the document (\(name ?? "none"))")
+            let n = gw.log.count
+            v.pdfViewOpenPDF(v.pdfView, forRemoteGoToAction: act)
+            check(gw.log.count == n + 1 && gw.log.last == "alert This link wasn’t opened", "a link whose file can't be told is refused, without stopping")
+        } else { check(false, "a document with a link to another PDF can be made") }
 
         // Bookmarks (T-A1.41)
         wc.goToPage(text: "2")

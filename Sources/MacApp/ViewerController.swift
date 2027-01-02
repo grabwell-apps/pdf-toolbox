@@ -10,6 +10,8 @@ final class ViewerController: NSViewController, PDFViewDelegate, PDFPageOverlayV
     private(set) var secondView: ToolboxPDFView?
     let panes = NSSplitView()
     private let tipLabel = NSTextField(labelWithString: "")
+    /// The tip's distance from the top; it moves down past the info bars so none of it is hidden behind them.
+    private var tipTop: NSLayoutConstraint!
     private var tipTimer: Timer?
     /// The last snapshot taken, for Edit > Save Snapshot.
     private(set) var lastSnapshot: NSImage?
@@ -29,6 +31,7 @@ final class ViewerController: NSViewController, PDFViewDelegate, PDFPageOverlayV
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        tipTop = tipLabel.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12)
         pdfView.translatesAutoresizingMaskIntoConstraints = false
         pdfView.delegate = self
         pdfView.backgroundColor = .underPageBackgroundColor
@@ -67,7 +70,7 @@ final class ViewerController: NSViewController, PDFViewDelegate, PDFPageOverlayV
             panes.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             panes.bottomAnchor.constraint(equalTo: statusHolder.topAnchor),
             tipLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            tipLabel.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 12),
+            tipTop,
             tipLabel.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -40),
             statusHolder.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             statusHolder.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -251,6 +254,8 @@ final class ViewerController: NSViewController, PDFViewDelegate, PDFPageOverlayV
     func showTip(_ text: String) {
         if text.isEmpty { tipTimer?.invalidate(); tipLabel.alphaValue = 0; return }
         tipLabel.stringValue = "  " + text + "  "
+        let bars = view.subviews.first { $0.identifier == Self.infoStackID } as? NSStackView
+        tipTop.constant = 12 + ((bars?.arrangedSubviews.isEmpty ?? true) ? 0 : bars!.fittingSize.height + 6)
         tipLabel.alphaValue = 1
         tipTimer?.invalidate()
         tipTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
@@ -460,6 +465,61 @@ final class ViewerController: NSViewController, PDFViewDelegate, PDFPageOverlayV
     }
 
     // MARK: links (T-A1.66)
+
+    /// Where a link to another PDF file leads: an existing PDF, with a relative path taken from the folder of the
+    /// document the link is in. Anything else (other kinds of file, missing files) is nil: such links never run.
+    static func remotePDF(_ url: URL, base: URL?) -> URL? {
+        if url.isFileURL, url.path.hasPrefix("/") { return remotePDF(named: url.path, base: base) }
+        return remotePDF(named: url.relativePath.removingPercentEncoding ?? url.relativePath, base: base)
+    }
+
+    /// The same for a file name as the link stores it: absolute, or relative to the document's folder.
+    static func remotePDF(named name: String, base: URL?) -> URL? {
+        guard !name.isEmpty else { return nil }
+        var target: URL
+        if name.hasPrefix("/") { target = URL(fileURLWithPath: name) }
+        else if let base { target = base.appendingPathComponent(name) } else { return nil }
+        target = target.standardizedFileURL
+        var dir: ObjCBool = false
+        guard target.pathExtension.lowercased() == "pdf", FileManager.default.fileExists(atPath: target.path, isDirectory: &dir), !dir.boolValue else { return nil }
+        return target
+    }
+
+    /// The file a link to another PDF names, read from the file: the clicked link is found by its action.
+    static func linkedFileName(of action: PDFAction, in doc: PDFDocument, file: PDFFile?) -> String? {
+        guard let file else { return nil }
+        for i in 0..<doc.pageCount {
+            guard let page = doc.page(at: i), let a = page.annotations.first(where: { $0.action === action }) else { continue }
+            let r = a.bounds
+            for l in LinkTools.list(file, pages: [i]) {
+                if case .file(let name, _) = l.action, abs(l.rect.minX - r.minX) < 1, abs(l.rect.minY - r.minY) < 1,
+                   abs(l.rect.width - r.width) < 1, abs(l.rect.height - r.height) < 1 { return name }
+            }
+        }
+        return nil
+    }
+
+    /// A link to another PDF file: it opens here, at the page the link names.
+    func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo) {
+        let owner = view.window?.windowController?.document as? PDFFileDocument
+        let base = owner?.fileURL?.deletingLastPathComponent() ?? sender.document?.documentURL?.deletingLastPathComponent()
+        // PDFKit gives no address for a link that names its file by a relative path (and reading `url` then stops
+        // the app), so the name is read from the link in the file itself.
+        let address = (action as NSObject).value(forKey: "URL") as? URL
+        let name = address.map { $0.isFileURL ? $0.path : ($0.relativePath.removingPercentEncoding ?? $0.relativePath) }
+            ?? sender.document.flatMap { Self.linkedFileName(of: action, in: $0, file: try? owner?.pdfFile()) }
+        guard let name, let target = Self.remotePDF(named: name, base: base) else {
+            AppModel.shared.gateway.alert(L("This link wasn’t opened"),
+                                          String(format: L("It points to “%@”, which isn’t a PDF file that can be found."), name ?? L("a file that isn’t named")),
+                                          buttons: [L("OK")], style: .warning, suppressionID: nil, window: view.window)
+            return
+        }
+        let page = action.pageIndex
+        NSDocumentController.shared.openDocument(withContentsOf: target, display: true) { doc, _, _ in
+            guard page > 0, let wc = doc?.windowControllers.first as? DocumentWindowController else { return }
+            DispatchQueue.main.async { wc.viewer.go(toPage: page) }
+        }
+    }
 
     func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
         let s = settings

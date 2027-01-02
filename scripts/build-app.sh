@@ -110,6 +110,29 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
+# Shortcuts and Siri actions (M21): SwiftPM doesn't extract App Intents metadata, so the self-contained actions file
+# is compiled once more on its own (module name MacApp, so the type names match the app's) to get its constant
+# values, and Xcode's metadata tool writes Contents/Resources/Metadata.appintents from them. Needs Xcode; without it
+# the app still works, only the Shortcuts actions are missing. WITHOUT_SHORTCUTS=1 skips it.
+if [ -z "${WITHOUT_SHORTCUTS:-}" ] && xcrun --find appintentsmetadataprocessor >/dev/null 2>&1; then
+  AI="build/app-intents"
+  rm -rf "$AI"; mkdir -p "$AI"
+  SDK="$(xcrun --show-sdk-path --sdk macosx)"
+  SRC="$PWD/Sources/MacApp/ShortcutsActions.swift"
+  xcrun swiftc -module-name MacApp -parse-as-library -target arm64-apple-macos14.0 -sdk "$SDK" -wmo -c -o "$AI/actions.o" "$SRC" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$PWD/Packaging/app-intents-protocols.json" \
+    -emit-const-values -emit-const-values-path "$PWD/$AI/MacApp.swiftconstvalues"
+  print -r -- "$SRC" > "$AI/sources.txt"
+  print -r -- "$PWD/$AI/MacApp.swiftconstvalues" > "$AI/consts.txt"
+  xcrun appintentsmetadataprocessor --output "$APP/Contents/Resources" \
+    --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")" --module-name MacApp --sdk-root "$SDK" \
+    --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $3}')" --platform-family macOS --deployment-target 14.0 \
+    --target-triple arm64-apple-macos14.0 --source-file-list "$AI/sources.txt" --swift-const-vals-list "$AI/consts.txt" \
+    --binary-file "$APP/Contents/MacOS/$EXECUTABLE_NAME" --force --quiet-warnings >/dev/null 2>"$AI/log.txt" \
+    || { echo "Shortcuts actions left out (see $AI/log.txt)"; }
+  rm -rf "$AI"/actions.o
+fi
+
 # Signing: our self-signed "Grabwell Utilities" certificate when this Mac has it (permissions survive updates),
 # otherwise ad hoc. Setup and backup of the certificate: ~/.grabwell-signing/README.txt.
 SIGN_DIR="${GRABWELL_SIGNING_DIR:-$HOME/.grabwell-signing}"

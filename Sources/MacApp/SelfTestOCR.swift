@@ -26,6 +26,7 @@ extension SelfTest {
         try readTextTests(dir, gw)
         try scanImportTests(dir)
         try cameraTests(dir, gw)
+        try ocrWorkspaceTests(dir, gw)
         check(ToolCatalog.available.contains { $0.id == "ocr" } && ToolCatalog.available.contains { $0.id == "compress" }, "the Tools window offers OCR and Compress")
     }
 

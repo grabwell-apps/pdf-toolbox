@@ -186,25 +186,31 @@ enum ContentPropertiesPanel {
     static func close(_ c: ContentEditController) { panels.removeValue(forKey: ObjectIdentifier(c))?.close() }
 }
 
-/// Text for page content with its look: font, size, colour, alignment, line spacing (T-A8.106–T-A8.108).
+/// Text for page content with its look: font, size, colours, letters, paragraphs, lists and, for new text, its
+/// width (T-A8.106–T-A8.108).
 struct TextEditDialogView: View {
     let title: String
     let fonts: [String]
+    let allowWidth: Bool
     let close: () -> Void
-    let done: (String, PageTextStyle, Bool) -> Void
+    let done: (String, PageTextStyle, Bool, Double) -> Void
     @State var text: String
     @State var style: PageTextStyle
     let original: PageTextStyle
     @State private var colour = Color.black
+    @State private var strokeColour = Color.black
+    @State private var wrap = false
+    @State private var width = 300.0
     @State private var error = ""
-    init(title: String, text: String, style: PageTextStyle, fonts: [String], close: @escaping () -> Void, done: @escaping (String, PageTextStyle, Bool) -> Void) {
-        self.title = title; self.fonts = fonts; self.close = close; self.done = done
+    @State private var more = false
+    init(title: String, text: String, style: PageTextStyle, fonts: [String], allowWidth: Bool, close: @escaping () -> Void, done: @escaping (String, PageTextStyle, Bool, Double) -> Void) {
+        self.title = title; self.fonts = fonts; self.allowWidth = allowWidth; self.close = close; self.done = done
         _text = State(initialValue: text); _style = State(initialValue: style); original = style
-        _colour = State(initialValue: Color(hex: style.colour))
+        _colour = State(initialValue: Color(hex: style.colour)); _strokeColour = State(initialValue: Color(hex: style.strokeColour))
     }
     var body: some View {
         DialogFrame(title: title, action: L("OK"), error: $error, close: close, run: run) {
-            TextEditor(text: $text).font(.body).frame(minHeight: 120)
+            TextEditor(text: $text).font(.body).frame(minHeight: 110)
             Picker(L("Font"), selection: $style.font) { ForEach(fonts, id: \.self) { Text($0).tag($0) } }
             HStack {
                 TextField(L("Size"), value: $style.size, format: .number).frame(width: 120)
@@ -212,16 +218,63 @@ struct TextEditDialogView: View {
                 ColorPicker(L("Colour"), selection: $colour)
             }
             Picker(L("Alignment"), selection: $style.alignment) {
-                Text(L("Left")).tag(PageTextStyle.Alignment.left); Text(L("Centre")).tag(PageTextStyle.Alignment.center); Text(L("Right")).tag(PageTextStyle.Alignment.right)
+                Text(L("Left")).tag(PageTextStyle.Alignment.left); Text(L("Centre")).tag(PageTextStyle.Alignment.center)
+                Text(L("Right")).tag(PageTextStyle.Alignment.right); Text(L("Justify")).tag(PageTextStyle.Alignment.justify)
             }.pickerStyle(.segmented)
             Stepper(String(format: L("Line spacing: %.2f"), style.lineHeight), value: $style.lineHeight, in: 0.8...3, step: 0.05)
+            if allowWidth {
+                HStack {
+                    Picker(L("Width"), selection: $wrap) { Text(L("Grows with the text")).tag(false); Text(L("Wraps at")).tag(true) }.fixedSize()
+                    if wrap { TextField("", value: $width, format: .number).frame(width: 70); Text("pt") }
+                }
+            }
+            DisclosureGroup(L("More text options"), isExpanded: $more) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker(L("Letters"), selection: $style.paint) {
+                        Text(L("Filled")).tag(PageTextStyle.Paint.fill); Text(L("Outlined")).tag(PageTextStyle.Paint.stroke)
+                        Text(L("Filled and outlined")).tag(PageTextStyle.Paint.fillAndStroke); Text(L("Invisible (searchable only)")).tag(PageTextStyle.Paint.invisible)
+                    }
+                    if style.paint == .stroke || style.paint == .fillAndStroke {
+                        HStack {
+                            ColorPicker(L("Outline"), selection: $strokeColour)
+                            TextField(L("Width"), value: $style.strokeWidth, format: .number).frame(width: 60); Text("pt")
+                        }
+                    }
+                    HStack {
+                        Toggle(L("Underline"), isOn: $style.underline)
+                        Toggle(L("Strikethrough"), isOn: $style.strikethrough)
+                    }
+                    HStack {
+                        Text(L("Spacing")); TextField("", value: $style.characterSpacing, format: .number).frame(width: 55); Text("pt")
+                        Text(L("Width")); TextField("", value: $style.horizontalScale, format: .number).frame(width: 55); Text("%")
+                        Text(L("Raise")); TextField("", value: $style.rise, format: .number).frame(width: 55); Text("pt")
+                    }
+                    Slider(value: $style.opacity, in: 0.1...1) { Text(String(format: L("Opacity %d%%"), Int(style.opacity * 100))) }
+                    Divider()
+                    HStack {
+                        Text(L("Indent left")); TextField("", value: $style.indentLeft, format: .number).frame(width: 50)
+                        Text(L("right")); TextField("", value: $style.indentRight, format: .number).frame(width: 50)
+                        Text(L("first line")); TextField("", value: $style.indentFirst, format: .number).frame(width: 50)
+                    }
+                    HStack {
+                        Text(L("Space after paragraphs")); TextField("", value: $style.spaceAfter, format: .number).frame(width: 50); Text("pt")
+                    }
+                    Picker(L("List"), selection: $style.list) {
+                        Text(L("None")).tag(PageTextStyle.List.none); Text("•").tag(PageTextStyle.List.bullet); Text("1. 2. 3.").tag(PageTextStyle.List.numbers)
+                        Text("a) b) c)").tag(PageTextStyle.List.letters); Text("i. ii. iii.").tag(PageTextStyle.List.roman)
+                    }
+                    Toggle(L("Break long words with hyphens"), isOn: $style.hyphenate)
+                }.padding(.top, 4)
+            }
             Text(L("An empty text deletes it. Characters the font doesn’t have are drawn in another font, and you are told which.")).font(.caption).foregroundStyle(.secondary)
         }
     }
     func run() -> Bool {
         guard style.size > 0, style.size <= 1296 else { error = L("The size must be between 0 and 1296 points."); return false }
+        guard style.horizontalScale >= 10, style.horizontalScale <= 1000 else { error = L("The width must be between 10 and 1000 %."); return false }
         style.colour = colour.hexString
-        done(text, style, style != original)
+        style.strokeColour = strokeColour.hexString
+        done(text, style, style != original, allowWidth && wrap ? max(20, width) : 0)
         return true
     }
 }
@@ -230,14 +283,16 @@ enum TextEditDialog {
     /// The self-test answers the dialog itself.
     static var lastTitle = ""
     static var selfTestAnswer: ((String, PageTextStyle) -> (String, PageTextStyle)?)?
-    static func present(on window: NSWindow?, title: String, text: String, style: PageTextStyle, fonts: [String], done: @escaping (String, PageTextStyle, Bool) -> Void) {
+    static var selfTestWidth = 0.0
+    static func present(on window: NSWindow?, title: String, text: String, style: PageTextStyle, fonts: [String], allowWidth: Bool = false,
+                        done: @escaping (String, PageTextStyle, Bool, Double) -> Void) {
         lastTitle = title
         if AppModel.shared.isSelfTest {
-            if let (t, s) = selfTestAnswer?(text, style) { done(t, s, s != style) }
+            if let (t, s) = selfTestAnswer?(text, style) { done(t, s, s != style, allowWidth ? selfTestWidth : 0) }
             return
         }
         DialogPresenter.present(on: window) { close in
-            TextEditDialogView(title: title, text: text, style: style, fonts: fonts, close: close, done: done)
+            TextEditDialogView(title: title, text: text, style: style, fonts: fonts, allowWidth: allowWidth, close: close, done: done)
         }
     }
 }

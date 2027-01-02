@@ -118,6 +118,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
     // AI on the Mac (M14).
     public var ai = AISettings()
 
+    // Batch compare (M17): the last setup.
+    public var batchCompare = BatchCompare.Setup()
+    /// Printing to our app (M19).
+    public var printing = PrintSettings()
+    /// Editing page text (M20).
+    public var contentText = ContentTextSettings()
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -141,7 +148,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         get(.autosaveMinutes, &autosaveMinutes); get(.trySessionPasswords, &trySessionPasswords); get(.showDocumentNotices, &showDocumentNotices)
         get(.comments, &comments); get(.forms, &forms); get(.signatures, &signatures)
         get(.ocr, &ocr); get(.compress, &compress); get(.scanOptimize, &scanOptimize); get(.cameraEnhance, &cameraEnhance)
-        get(.pageMarks, &pageMarks); get(.redaction, &redaction); get(.compare, &compare); get(.ai, &ai)
+        get(.pageMarks, &pageMarks); get(.redaction, &redaction); get(.compare, &compare); get(.ai, &ai); get(.batchCompare, &batchCompare); get(.printing, &printing); get(.contentText, &contentText)
         get(.startupFile, &startupFile); get(.dimmerAmount, &dimmerAmount)
         get(.fipsMode, &fipsMode); get(.protectedView, &protectedView); get(.printComments, &printComments)
         get(.singleKeyTools, &singleKeyTools); get(.pdfaReadOnly, &pdfaReadOnly)
@@ -202,5 +209,23 @@ public final class SettingsStore {
     public func removeScratchDomain() {
         guard let d = domain else { return }
         defaults.removePersistentDomain(forName: d)
+    }
+}
+
+/// Editing page text (M20; T-A8.104, T-A8.105, T-A8.109).
+public struct ContentTextSettings: Codable, Equatable, Sendable {
+    /// Text is changed right on the page (with spelling checked); off uses the text dialog.
+    public var inPlace = true
+    /// A double-click edits one line instead of the whole paragraph (⌥ picks the other).
+    public var lines = false
+    /// The look new text starts with (Make Default / Clear Style).
+    public var defaultStyle = PageTextStyle()
+    public init() {}
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let v = try? c.decode(Bool.self, forKey: .inPlace) { inPlace = v }
+        if let v = try? c.decode(Bool.self, forKey: .lines) { lines = v }
+        if let v = try? c.decode(PageTextStyle.self, forKey: .defaultStyle) { defaultStyle = v }
     }
 }
